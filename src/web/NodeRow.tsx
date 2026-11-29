@@ -517,42 +517,11 @@ export function NodeRow({
     >
       {depth > 0 && (
         <span className="nodeTreeGuides" aria-hidden="true">
-          {Array.from({ length: depth }, (_, index) => {
-            const guideDepth = index + 1;
-            return <i key={guideDepth} style={{ "--guide-depth": guideDepth } as CSSProperties} />;
-          })}
+          {Array.from({ length: depth }, (_, guideDepth) => (
+            <i key={guideDepth} style={{ "--guide-depth": guideDepth } as CSSProperties} />
+          ))}
         </span>
       )}
-      <button
-        className="iconButton nodeMenuButton"
-        type="button"
-        title="More outline actions"
-        aria-label={`More actions for ${previewTitle || "Untitled"}`}
-        aria-haspopup="menu"
-        aria-expanded={Boolean(nodeContextMenu)}
-        disabled={node.id.startsWith("temp-")}
-        onPointerDown={event => event.stopPropagation()}
-        onClick={event => {
-          event.preventDefault();
-          event.stopPropagation();
-          onContextSelect();
-          const bounds = event.currentTarget.getBoundingClientRect();
-          openNodeContextMenu(bounds.left, bounds.bottom + 4);
-        }}
-      >
-        <Ellipsis size={16} />
-      </button>
-      <button
-        className="iconButton disclosureButton"
-        type="button"
-        title={node.collapsed ? "Expand" : "Collapse"}
-        disabled={node.childIds.length === 0}
-        onClick={() => onToggle({ collapsed: !node.collapsed })}
-      >
-        {node.childIds.length > 0 ? (
-          <span className={node.collapsed ? "disclosureTriangle right" : "disclosureTriangle down"} />
-        ) : null}
-      </button>
       <button
         className={[
           "dragHandle",
@@ -856,6 +825,36 @@ export function NodeRow({
           </span>
         ))}
       </div>
+      <button
+        className="iconButton disclosureButton"
+        type="button"
+        title={node.collapsed ? "Expand" : "Collapse"}
+        disabled={node.childIds.length === 0}
+        onClick={() => onToggle({ collapsed: !node.collapsed })}
+      >
+        {node.childIds.length > 0 ? (
+          <span className={node.collapsed ? "disclosureTriangle right" : "disclosureTriangle down"} />
+        ) : null}
+      </button>
+      <button
+        className="iconButton nodeMenuButton"
+        type="button"
+        title="More outline actions"
+        aria-label={`More actions for ${previewTitle || "Untitled"}`}
+        aria-haspopup="menu"
+        aria-expanded={Boolean(nodeContextMenu)}
+        disabled={node.id.startsWith("temp-")}
+        onPointerDown={event => event.stopPropagation()}
+        onClick={event => {
+          event.preventDefault();
+          event.stopPropagation();
+          onContextSelect();
+          const bounds = event.currentTarget.getBoundingClientRect();
+          openNodeContextMenu(bounds.left, bounds.bottom + 4);
+        }}
+      >
+        <Ellipsis size={16} />
+      </button>
       <button className="iconButton danger" type="button" title="Delete" onClick={() => onDelete()}>
         <Trash2 size={15} />
       </button>
