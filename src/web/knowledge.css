@@ -7,12 +7,17 @@
   margin: 0;
   padding: 0;
   color: var(--foreground);
-  background: var(--sidebar);
+  background: color-mix(in srgb, var(--sidebar) 78%, transparent);
+  backdrop-filter: blur(4px);
   border: 1px solid var(--input);
   border-radius: 12px;
   box-shadow: 0 18px 48px rgba(9, 9, 11, .18), var(--shadow-md);
   overflow: hidden;
   font: inherit;
+}
+
+@media (prefers-reduced-transparency: reduce) {
+  .knowledgeEditor { background: var(--sidebar); backdrop-filter: none; }
 }
 
 .knowledgeEditor .knowledgeResizeHandle { display: block; left: 0; width: 14px; user-select: none; }
@@ -45,7 +50,7 @@
 .knowledgeForm label { color: var(--soft-foreground); font-size: .84rem; font-weight: 650; }
 #knowledge-title, .knowledgeBox {
   color: var(--foreground);
-  background: var(--content-surface);
+  background: color-mix(in srgb, var(--content-surface) 38%, transparent);
   border: 1px solid var(--input);
   border-radius: var(--radius);
   box-shadow: var(--shadow-sm);
@@ -58,7 +63,7 @@
 .knowledgeBox { flex: 0 1 auto; min-height: 6rem; margin-top: 7px; overflow: hidden; }
 .knowledgeToolbar {
   display: flex; flex-wrap: wrap; flex: none; gap: 3px; padding: 6px 9px;
-  background: var(--surface); border-bottom: 1px solid var(--border);
+  background: color-mix(in srgb, var(--surface) 60%, transparent); border-bottom: 1px solid var(--border);
 }
 .knowledgeToolbar .iconButton { width: 30px; height: 30px; }
 .knowledgeToolbar .iconButton[aria-pressed="true"] { color: var(--foreground); background: var(--accent); border-color: var(--border); }
