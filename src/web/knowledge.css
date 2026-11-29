@@ -1,7 +1,6 @@
 .knowledgeEditor {
   position: fixed;
   inset: 0 0 0 auto;
-  width: min(760px, 100vw);
   max-width: 100vw;
   height: 100dvh;
   max-height: 100dvh;
@@ -14,6 +13,20 @@
   box-shadow: var(--content-shadow);
   font: inherit;
 }
+
+.knowledgeEditor .knowledgeResizeHandle { display: block; left: 0; width: 14px; user-select: none; }
+.knowledgeResizeHandle::before {
+  content: "";
+  position: absolute;
+  top: 50%;
+  left: 3px;
+  width: 3px;
+  height: 32px;
+  transform: translateY(-50%);
+  border-radius: 3px;
+  background: var(--input);
+}
+.knowledgeResizeHandle:is(:hover, :focus-visible, :active)::before { background: var(--ring); }
 
 .knowledgeEditor[open], .knowledgeForm, .knowledgeBox {
   display: flex;

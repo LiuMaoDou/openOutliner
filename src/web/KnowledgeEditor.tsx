@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react"
+import { useCallback, useEffect, useRef, useState, type MouseEvent } from "react"
 import { Bold, Code2, Heading2, Highlighter, ImagePlus, Link2, List, X } from "lucide-react"
 import type { Editor } from "@tiptap/core"
 import { formatOutlineTitle, splitOutlineTitle } from "../backend/shared/outlineTitle"
@@ -6,7 +6,18 @@ import { registerUpdateBarrier } from "./appUpdates"
 import { beginNodeEdit, endNodeEdit, flushNodeDraft, readNodeDraft, stageNodeDraft } from "./offline"
 import { prepareImage } from "./knowledgeImages"
 import { createKnowledgeRichText } from "./knowledgeRichText"
+import { clampPanelWidth, readStoredPanelWidth, storePanelWidth } from "./panelWidth"
 import "./knowledge.css"
+
+const widthKey = "openoutliner.knowledge-editor-width"
+const defaultWidth = 760
+const minEditorWidth = 320
+
+function isBackdrop(event: MouseEvent<HTMLDialogElement>) {
+  if (event.target !== event.currentTarget) return false
+  const bounds = event.currentTarget.getBoundingClientRect()
+  return event.clientX < bounds.left || event.clientX >= bounds.right || event.clientY < bounds.top || event.clientY >= bounds.bottom
+}
 
 function editLink(editor: Editor) {
   const previous: string = editor.getAttributes("link").href ?? ""
@@ -45,6 +56,13 @@ export function KnowledgeEditor({ nodeId, storedTitle, knowledge, onClose }: {
   const [saveError, setSaveError] = useState("")
   const [busy, setBusy] = useState(false)
   const [activeFormats, setActiveFormats] = useState("")
+  const [preferredWidth, setPreferredWidth] = useState(() => readStoredPanelWidth(widthKey, defaultWidth, minEditorWidth, Number.MAX_SAFE_INTEGER))
+  const [viewportWidth, setViewportWidth] = useState(() => document.documentElement.clientWidth)
+  const minWidth = Math.min(minEditorWidth, viewportWidth)
+  const maxWidth = viewportWidth > 600 ? viewportWidth - 40 : viewportWidth
+  const width = clampPanelWidth(preferredWidth, minWidth, maxWidth)
+  const resizeStart = useRef<{ x: number; width: number; pointerId: number } | null>(null)
+  const pressedBackdrop = useRef(false)
   const dialog = useRef<HTMLDialogElement>(null)
   const titleInput = useRef<HTMLTextAreaElement>(null)
   const host = useRef<HTMLDivElement>(null)
@@ -52,6 +70,14 @@ export function KnowledgeEditor({ nodeId, storedTitle, knowledge, onClose }: {
   const picker = useRef<HTMLInputElement>(null)
   const uploading = useRef<Promise<void> | null>(null)
   const closing = useRef(false)
+
+  useEffect(() => {
+    const resize = () => setViewportWidth(document.documentElement.clientWidth)
+    window.addEventListener("resize", resize)
+    return () => window.removeEventListener("resize", resize)
+  }, [])
+
+  useEffect(() => { storePanelWidth(widthKey, preferredWidth) }, [preferredWidth])
 
   const stage = useCallback((field: "title" | "knowledge", value: string) => {
     setStatus("正在保存…")
@@ -153,7 +179,13 @@ export function KnowledgeEditor({ nodeId, storedTitle, knowledge, onClose }: {
     }
   }
 
-  return <dialog className="knowledgeEditor" ref={dialog} aria-label="知识编辑器"
+  return <dialog className="knowledgeEditor" ref={dialog} aria-label="知识编辑器" style={{ width }}
+    onPointerDownCapture={event => { pressedBackdrop.current = event.isPrimary && event.button === 0 && isBackdrop(event) }}
+    onPointerCancel={() => { pressedBackdrop.current = false }}
+    onClick={event => {
+      if (pressedBackdrop.current && isBackdrop(event)) void close()
+      pressedBackdrop.current = false
+    }}
     onCancel={event => { event.preventDefault(); void close() }}
     onKeyDownCapture={event => {
       if (event.key === "Escape" && !event.nativeEvent.isComposing) {
@@ -163,7 +195,29 @@ export function KnowledgeEditor({ nodeId, storedTitle, knowledge, onClose }: {
       }
     }}
     onKeyDown={event => event.stopPropagation()}>
-    <div className="knowledgeForm">
+    {maxWidth > minWidth && <div className="panelResizeHandle knowledgeResizeHandle" role="separator" tabIndex={0}
+      aria-label="调整知识编辑器宽度" aria-orientation="vertical" aria-controls="knowledge-form"
+      aria-valuemin={minWidth} aria-valuemax={maxWidth} aria-valuenow={width} aria-valuetext={`${width} 像素`}
+      title="拖动调整宽度，双击恢复默认宽度"
+      onDoubleClick={() => setPreferredWidth(defaultWidth)}
+      onPointerDown={event => {
+        if (!event.isPrimary || event.button !== 0) return
+        event.preventDefault()
+        resizeStart.current = { x: event.clientX, width, pointerId: event.pointerId }
+        event.currentTarget.setPointerCapture(event.pointerId)
+      }}
+      onPointerMove={event => {
+        const start = resizeStart.current
+        if (start?.pointerId === event.pointerId) setPreferredWidth(clampPanelWidth(start.width + start.x - event.clientX, minWidth, maxWidth))
+      }}
+      onLostPointerCapture={() => { resizeStart.current = null }}
+      onKeyDown={event => {
+        if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") return
+        event.preventDefault()
+        setPreferredWidth(clampPanelWidth(width + (event.key === "ArrowLeft" ? 16 : -16), minWidth, maxWidth))
+      }}
+    />}
+    <div className="knowledgeForm" id="knowledge-form">
       <div className="knowledgeLabelRow">
         <label htmlFor="knowledge-title">标题</label>
         <small role="status">{status}</small>

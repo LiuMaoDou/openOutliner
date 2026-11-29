@@ -69,6 +69,7 @@ import {
 import type { UpdateNodeInput } from "../backend/domain/types"
 import { draftPatch, type DraftField } from "./editorDrafts"
 import { KnowledgeEditor } from "./KnowledgeEditor"
+import { clampPanelWidth, readStoredPanelWidth, storePanelWidth } from "./panelWidth"
 import { NodeRow } from "./NodeRow";
 import { OverdueTasks, NodeNotes, TagResultRow, RecycleBinRow, SystemTagGroupRow, SystemTaggedNodeRow,
   buildSystemTagRows, systemTagRowKey } from "./OutlinePanels";
@@ -77,6 +78,7 @@ import { NodeCompositionTracker, getNodeSelectionPosition, focusTitleInput, shou
   type TitleSelection, type DropPlacement, type OutlineSelectionActions } from "./outlineInteraction";
 
 // Retain the existing public helper imports for consumers and regression tests.
+export { clampPanelWidth } from "./panelWidth"
 export * from "./outlineInteraction";
 export * from "./markdownEditing";
 export { buildSystemTagRows, type SystemTagRow } from "./OutlinePanels";
@@ -3067,28 +3069,6 @@ function isWorkspaceDescendant(workspaces: Workspace[], workspaceId: string, anc
     current = workspaces.find(workspace => workspace.id === current?.parentWorkspaceId);
   }
   return false;
-}
-
-export function clampPanelWidth(value: number, min: number, max: number): number {
-  return Math.round(Math.min(Math.max(value, min), max));
-}
-
-function readStoredPanelWidth(key: string, fallback: number, min: number, max: number): number {
-  if (typeof window === "undefined") return fallback;
-  try {
-    const stored = Number(window.localStorage.getItem(key));
-    return Number.isFinite(stored) && stored > 0 ? clampPanelWidth(stored, min, max) : fallback;
-  } catch {
-    return fallback;
-  }
-}
-
-function storePanelWidth(key: string, value: number) {
-  try {
-    window.localStorage.setItem(key, String(value));
-  } catch {
-    // Width persistence is optional when storage is unavailable.
-  }
 }
 
 export function resolveStoredBoolean(value: string | null, fallback: boolean): boolean {
