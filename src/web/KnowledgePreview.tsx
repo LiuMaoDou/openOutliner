@@ -1,11 +1,11 @@
 import { memo } from "react"
 import ReactMarkdown, { defaultUrlTransform, type UrlTransform } from "react-markdown"
 import remarkGfm from "remark-gfm"
+import { knowledgeImageUrl } from "./knowledgeImages"
 import remarkHighlight from "./knowledgeHighlight"
 
 const safeMarkdownUrl: UrlTransform = (url, key, node) => {
-  if (key === "src" && node.tagName === "img" &&
-    /^data:image\/(?:png|jpeg|webp|gif);base64,[A-Za-z0-9+/]+={0,2}$/.test(url)) return url
+  if (key === "src" && node.tagName === "img") return knowledgeImageUrl(url)
   return defaultUrlTransform(url)
 }
 

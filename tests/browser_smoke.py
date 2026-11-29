@@ -4,6 +4,7 @@ Run after `npm run build` with Python Playwright 1.57.0 and Chromium installed.
 No production notes, passwords or hosted URLs are used.
 """
 from __future__ import annotations
+import base64
 import json
 import os
 from pathlib import Path
@@ -42,23 +43,37 @@ def check_knowledge(page, node):
     row = page.locator(f'.nodeRow[data-node-id="{node["id"]}"]')
     row.locator(".nodeTitlePreview").click(button="right")
     page.get_by_role("menuitem", name="Add Knowledge").click()
-    editor = page.get_by_role("dialog", name="添加知识")
-    editor.get_by_label("问题").fill("Updated question")
-    answer = "## Answer\n\n- **First fact**"
-    editor.get_by_role("textbox", name="答案 Markdown 内容").fill(answer)
-    editor.get_by_role("button", name="分屏").click()
-    expect(editor.locator(".knowledgePreviewPane strong")).to_have_text("First fact")
-    editor.get_by_role("button", name="保存", exact=True).click()
-    expect(row.locator(".knowledgeAnswer h2")).to_have_text("Answer")
-    row.get_by_role("button", name="折叠知识答案").click()
+    editor = page.get_by_role("dialog", name="知识编辑器")
+    expect(editor.get_by_role("heading")).to_have_count(0)
+    expect(editor.get_by_role("button", name="保存", exact=True)).to_have_count(0)
+    expect(editor.get_by_role("button", name="分屏")).to_have_count(0)
+    editor.get_by_role("textbox", name="标题").fill("Updated title")
+    content = editor.get_by_role("textbox", name="内容")
+    content.fill("First fact")
+    content.press("ControlOrMeta+a")
+    editor.get_by_role("button", name="粗体").click()
+    expect(content.locator("strong")).to_have_text("First fact")
+    # Autosave is observable while the drawer is still open.
+    expect(row.locator(".knowledgeAnswer strong")).to_have_text("First fact")
+    expect(editor.get_by_role("status")).to_have_text("已自动保存")
+    content.locator("strong").click()
+    content.press("ControlOrMeta+ArrowRight")
+    content.press("Enter")
+    png = base64.b64decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/l9sAAAAASUVORK5CYII=")
+    editor.locator('input[type="file"]').set_input_files({"name": "diagram.png", "mimeType": "image/png", "buffer": png})
+    expect(content.get_by_role("img", name="diagram.png")).to_be_visible()
+    editor.get_by_role("textbox", name="标题").fill("Final title")
+    editor.get_by_role("button", name="关闭").click()
+    row.get_by_role("button", name="折叠知识内容").click()
     expect(row.locator(".knowledgeAnswer")).to_have_count(0)
     page.reload()
-    row.get_by_role("button", name="展开知识答案").click()
-    row.get_by_role("region", name="知识答案").press("F2")
-    editor = page.get_by_role("dialog", name="编辑知识")
-    expect(editor.get_by_label("问题")).to_have_value("Updated question")
-    expect(editor.get_by_role("textbox", name="答案 Markdown 内容")).to_have_value(answer)
-    editor.get_by_role("button", name="取消").click()
+    row.get_by_role("button", name="展开知识内容").click()
+    row.get_by_role("region", name="知识内容").press("F2")
+    expect(editor.get_by_role("textbox", name="标题")).to_have_value("Final title")
+    expect(content.locator("strong")).to_have_text("First fact")
+    expect(content.get_by_role("img", name="diagram.png")).to_be_visible()
+    content.press("Escape")
+    expect(editor).to_have_count(0)
 
 
 def check_selected_outline_actions(page, selection, translation_route):

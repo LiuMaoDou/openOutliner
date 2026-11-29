@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { DraftJournal, parseDraftBackup } from "../src/web/editorDrafts.js";
+import { DraftJournal, draftPatch, parseDraftBackup } from "../src/web/editorDrafts.js";
 
 function memoryStorage() {
   const values = new Map<string, string>();
@@ -18,7 +18,11 @@ describe("durable editor journal", () => {
     const first = new DraftJournal(storage, "tab-a");
     first.stage("node", "title", "New title", "Old title");
     first.stage("node", "body", "New Notes", "Old Notes");
+    first.stage("node", "knowledge", "## Rich text", "");
     const reloaded = new DraftJournal(storage, "tab-a");
+    expect(reloaded.get("node", "knowledge")).toMatchObject({ value: "## Rich text", expected: "" });
+    expect(draftPatch("knowledge", "")).toEqual({ knowledge: null });
+    expect(draftPatch("body", "")).toEqual({ body: "" });
     expect(reloaded.get("node", "title")).toMatchObject({ value: "New title", expected: "Old title" });
     expect(reloaded.get("node", "body")).toMatchObject({ value: "New Notes", expected: "Old Notes" });
   });

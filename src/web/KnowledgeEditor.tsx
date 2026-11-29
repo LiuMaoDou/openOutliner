@@ -1,200 +1,195 @@
-import { useEffect, useMemo, useRef, useState } from "react"
-import { BookOpen, Bold, Check, Code2, Columns2, Eye, Heading2, Highlighter, ImagePlus, Link2, List, PencilLine, X } from "lucide-react"
-import { prepareImage, readKnowledgeAnswer, writeKnowledgeAnswer } from "./knowledgeImages"
-import { KnowledgePreview } from "./KnowledgePreview"
+import { useCallback, useEffect, useRef, useState } from "react"
+import { Bold, Code2, Heading2, Highlighter, ImagePlus, Link2, List, X } from "lucide-react"
+import type { Editor } from "@tiptap/core"
+import { formatOutlineTitle, splitOutlineTitle } from "../backend/shared/outlineTitle"
 import { registerUpdateBarrier } from "./appUpdates"
+import { beginNodeEdit, endNodeEdit, flushNodeDraft, readNodeDraft, stageNodeDraft } from "./offline"
+import { prepareImage } from "./knowledgeImages"
+import { createKnowledgeRichText } from "./knowledgeRichText"
 import "./knowledge.css"
 
-export interface KnowledgeDraft {
-  title: string
-  answer: string | null
+function editLink(editor: Editor) {
+  const previous: string = editor.getAttributes("link").href ?? ""
+  const value = window.prompt("链接地址", previous || "https://")?.trim()
+  if (value === undefined) return
+  const chain = editor.chain().focus().extendMarkRange("link")
+  if (!value) { chain.unsetLink().run(); return }
+  const href = /^[a-z][a-z0-9+.-]*:|^[#\/]/i.test(value) ? value : `https://${value}`
+  if (editor.state.selection.empty && !previous) {
+    chain.insertContent({ type: "text", text: value, marks: [{ type: "link", attrs: { href } }] }).run()
+  } else chain.setLink({ href }).run()
 }
 
-const views = [
-  { id: "edit", label: "编辑", Icon: PencilLine },
-  { id: "preview", label: "预览", Icon: Eye },
-  { id: "split", label: "分屏", Icon: Columns2 }
-] as const
-
 const formats = [
-  { label: "标题", Icon: Heading2, before: "## ", after: "", placeholder: "小标题", block: true },
-  { label: "粗体", Icon: Bold, before: "**", after: "**", placeholder: "重点内容" },
-  { label: "高亮", Icon: Highlighter, before: "==", after: "==", placeholder: "高亮内容" },
-  { label: "列表", Icon: List, before: "- ", after: "", placeholder: "列表内容", block: true },
-  { label: "代码块", Icon: Code2, before: "```\n", after: "\n```", placeholder: "代码", block: true },
-  { label: "链接", Icon: Link2, before: "[", after: "](https://example.com)", placeholder: "链接文字" }
+  { name: "heading", label: "小标题", Icon: Heading2, apply: (e: Editor) => e.chain().focus().toggleHeading({ level: 2 }).run() },
+  { name: "bold", label: "粗体", Icon: Bold, apply: (e: Editor) => e.chain().focus().toggleBold().run() },
+  { name: "highlight", label: "高亮", Icon: Highlighter, apply: (e: Editor) => e.chain().focus().toggleHighlight().run() },
+  { name: "bulletList", label: "列表", Icon: List, apply: (e: Editor) => e.chain().focus().toggleBulletList().run() },
+  { name: "codeBlock", label: "代码块", Icon: Code2, apply: (e: Editor) => e.chain().focus().toggleCodeBlock().run() },
+  { name: "link", label: "链接", Icon: Link2, apply: editLink }
 ]
 
-export function KnowledgeEditor({ initial, onSave, onClose }: {
-  initial: KnowledgeDraft
-  onSave: (title: string, answer: string) => Promise<void>
+export function KnowledgeEditor({ nodeId, storedTitle, knowledge, onClose }: {
+  nodeId: string
+  storedTitle: string
+  knowledge: string | null
   onClose: () => void
 }) {
-  const [original] = useState(() => readKnowledgeAnswer(initial.answer ?? ""))
-  const [title, setTitle] = useState(initial.title)
-  const [answer, setAnswer] = useState(original.text)
-  const [images, setImages] = useState(original.images)
-  const [view, setView] = useState<"edit" | "preview" | "split">("edit")
+  const [initial] = useState(() => ({
+    title: splitOutlineTitle(readNodeDraft(nodeId, "title") ?? storedTitle),
+    content: readNodeDraft(nodeId, "knowledge") ?? knowledge ?? ""
+  }))
+  const [title, setTitle] = useState(initial.title.text)
+  const [status, setStatus] = useState("")
+  const [imageError, setImageError] = useState("")
+  const [saveError, setSaveError] = useState("")
   const [busy, setBusy] = useState(false)
-  const [error, setError] = useState("")
+  const [activeFormats, setActiveFormats] = useState("")
   const dialog = useRef<HTMLDialogElement>(null)
-  const question = useRef<HTMLTextAreaElement>(null)
-  const input = useRef<HTMLTextAreaElement>(null)
-  const filePicker = useRef<HTMLInputElement>(null)
-  const dirty = title !== initial.title || answer !== original.text
-  const markdown = useMemo(() => writeKnowledgeAnswer(answer, images), [answer, images])
+  const titleInput = useRef<HTMLTextAreaElement>(null)
+  const host = useRef<HTMLDivElement>(null)
+  const rich = useRef<ReturnType<typeof createKnowledgeRichText> | null>(null)
+  const picker = useRef<HTMLInputElement>(null)
+  const uploading = useRef<Promise<void> | null>(null)
+  const closing = useRef(false)
+
+  const stage = useCallback((field: "title" | "knowledge", value: string) => {
+    setStatus("正在保存…")
+    stageNodeDraft(nodeId, field, value, field === "title" ? storedTitle : knowledge ?? "")
+  }, [nodeId, storedTitle, knowledge])
+
+  const attach = useCallback((files: File[]) => {
+    const session = rich.current
+    if (!session || !files.length || uploading.current || closing.current) return
+    session.editor.setEditable(false, false)
+    setBusy(true)
+    setImageError("")
+    uploading.current = Promise.all(files.map(async file => ({ name: file.name, url: await prepareImage(file) })))
+      .then(images => { if (!session.editor.isDestroyed) session.insertImages(images) })
+      .catch(reason => setImageError(reason instanceof Error ? reason.message : "图片读取失败。"))
+      .finally(() => {
+        uploading.current = null
+        if (!closing.current && !session.editor.isDestroyed) {
+          session.editor.setEditable(true, false)
+          setBusy(false)
+        }
+      })
+  }, [])
 
   useEffect(() => {
     const element = dialog.current!
     element.showModal()
-    if (initial.title) input.current?.focus()
-    else question.current?.focus()
-    return () => element.close()
-  }, [initial.title])
-
-  useEffect(() => {
-    if (!dirty && !busy) return
-    const warn = (event: BeforeUnloadEvent) => event.preventDefault()
-    window.addEventListener("beforeunload", warn)
-    const unregister = registerUpdateBarrier(async () => { throw new Error("请先保存知识编辑器中的修改。") })
-    return () => {
-      window.removeEventListener("beforeunload", warn)
-      unregister()
-    }
-  }, [dirty, busy])
-
-  function close() {
-    if (!busy && (!dirty || window.confirm("放弃未保存的修改？"))) onClose()
-  }
-
-  async function save() {
-    if (busy) return
-    if (!title.trim() || !answer.trim()) {
-      setError(!title.trim() ? "请填写问题。" : "请填写答案。")
-      if (!title.trim()) question.current?.focus()
-      else {
-        setView("edit")
-        requestAnimationFrame(() => input.current?.focus())
+    beginNodeEdit(nodeId, "title", storedTitle)
+    beginNodeEdit(nodeId, "knowledge", knowledge ?? "")
+    const session = createKnowledgeRichText(host.current!, initial.content, content => stage("knowledge", content), {
+      editorProps: {
+        attributes: { class: "knowledgeMarkdown knowledgeWriting", role: "textbox", "aria-labelledby": "knowledge-content-label", "aria-multiline": "true" },
+        handlePaste: (_view, event) => {
+          const clipboard = event.clipboardData
+          if (!clipboard) return false
+          const files = Array.from(clipboard.files)
+          if (files.length) { attach(files); return true }
+          const markdown = clipboard.getData("text/markdown")
+          if (markdown) return session.editor.commands.insertContent(markdown, { contentType: "markdown" })
+          return false
+        }
+      },
+      onTransaction: ({ editor }) => {
+        setActiveFormats(formats.filter(f => editor.isActive(f.name)).map(f => f.name).join(" "))
       }
-      return
+    })
+    rich.current = session
+    if (initial.title.text) session.editor.view.focus()
+    else titleInput.current?.focus()
+
+    const saved = (event: Event) => {
+      const detail = (event as CustomEvent).detail
+      if (detail.nodeId === nodeId && readNodeDraft(nodeId, "title") === undefined && readNodeDraft(nodeId, "knowledge") === undefined) {
+        setStatus("已自动保存")
+        setSaveError("")
+      }
     }
-    setError("")
+    const failed = (event: Event) => {
+      const detail = (event as CustomEvent).detail
+      if (detail.nodeId !== nodeId || detail.field === "body") return
+      setStatus("")
+      setSaveError(detail.error instanceof Error ? detail.error.message : "自动保存失败，草稿已保留。")
+    }
+    const flush = async () => {
+      await uploading.current
+      await Promise.all([flushNodeDraft(nodeId, "title"), flushNodeDraft(nodeId, "knowledge")])
+    }
+    const unregister = registerUpdateBarrier(flush)
+    const warn = (event: BeforeUnloadEvent) => { if (uploading.current) event.preventDefault() }
+    window.addEventListener("outliner-draft-saved", saved)
+    window.addEventListener("outliner-draft-error", failed)
+    window.addEventListener("beforeunload", warn)
+    return () => {
+      unregister()
+      window.removeEventListener("beforeunload", warn)
+      window.removeEventListener("outliner-draft-saved", saved)
+      window.removeEventListener("outliner-draft-error", failed)
+      session.editor.destroy()
+      rich.current = null
+      element.close()
+      for (const field of ["title", "knowledge"] as const) void endNodeEdit(nodeId, field).catch(() => {})
+    }
+  }, [attach, initial, knowledge, nodeId, stage, storedTitle])
+
+  async function close() {
+    if (closing.current) return
+    closing.current = true
     setBusy(true)
+    rich.current?.editor.setEditable(false, false)
     try {
-      await onSave(title, markdown)
+      await uploading.current
+      await Promise.all([flushNodeDraft(nodeId, "title"), flushNodeDraft(nodeId, "knowledge")])
       onClose()
     } catch (reason) {
-      setError(reason instanceof Error ? reason.message : "保存失败，请重试。")
+      closing.current = false
+      rich.current?.editor.setEditable(true, false)
       setBusy(false)
+      setSaveError(reason instanceof Error ? reason.message : "自动保存失败，草稿已保留。")
     }
   }
 
-  function insert(before: string, after: string, placeholder: string, block = false) {
-    const area = input.current
-    if (!area) return
-    const { selectionStart: start, selectionEnd: end } = area
-    const selected = answer.slice(start, end) || placeholder
-    const prefix = block && start && answer[start - 1] !== "\n" ? "\n\n" : ""
-    const suffix = block && end < answer.length && answer[end] !== "\n" ? "\n\n" : ""
-    setAnswer(answer.slice(0, start) + prefix + before + selected + after + suffix + answer.slice(end))
-    requestAnimationFrame(() => {
-      area.focus()
-      const cursor = start + prefix.length + before.length
-      area.setSelectionRange(cursor, cursor + selected.length)
-    })
-  }
-
-  async function insertImages(files: File[]) {
-    const area = input.current
-    if (!area || !files.length || busy) return
-    const { selectionStart: start, selectionEnd: end } = area
-    setBusy(true)
-    setError("")
-    try {
-      const attached = new Map(images)
-      const links: string[] = []
-      for (const file of files) {
-        const id = "knowledge-image-" + crypto.randomUUID()
-        attached.set(id, await prepareImage(file))
-        const alt = file.name.replace(/[\[\]\\\r\n]/g, "") || "图片"
-        links.push(`![${alt}][${id}]`)
-      }
-      const inserted = (start ? "\n\n" : "") + links.join("\n\n") + "\n\n"
-      setImages(attached)
-      setAnswer(answer.slice(0, start) + inserted + answer.slice(end))
-      setView("split")
-      requestAnimationFrame(() => {
-        area.focus()
-        area.setSelectionRange(start + inserted.length, start + inserted.length)
-      })
-    } catch (reason) {
-      setError(reason instanceof Error ? reason.message : "图片读取失败。")
-    } finally {
-      setBusy(false)
-    }
-  }
-
-  return <dialog className="knowledgeEditor" ref={dialog} aria-labelledby="knowledge-heading"
-    onCancel={event => { event.preventDefault(); close() }}
-    onKeyDown={event => {
-      event.stopPropagation()
-      if (!event.nativeEvent.isComposing && (event.ctrlKey || event.metaKey) && event.key === "Enter") {
+  return <dialog className="knowledgeEditor" ref={dialog} aria-label="知识编辑器"
+    onCancel={event => { event.preventDefault(); void close() }}
+    onKeyDownCapture={event => {
+      if (event.key === "Escape" && !event.nativeEvent.isComposing) {
         event.preventDefault()
-        void save()
+        event.stopPropagation()
+        void close()
       }
-    }}>
-    <header className="knowledgeHeader">
-      <span className="knowledgeHeaderIcon" aria-hidden="true"><BookOpen size={17} /></span>
-      <h2 id="knowledge-heading">{initial.answer === null ? "添加知识" : "编辑知识"}</h2>
-      <button type="button" className="iconButton" aria-label="关闭" onClick={close} disabled={busy}><X size={18} /></button>
-    </header>
+    }}
+    onKeyDown={event => event.stopPropagation()}>
     <div className="knowledgeForm">
-      <label htmlFor="knowledge-question">问题 <b>*</b></label>
-      <textarea id="knowledge-question" rows={1} ref={question} value={title} disabled={busy}
-        required onChange={event => setTitle(event.target.value)} />
-      <div className="knowledgeAnswerHeading">
-        <label htmlFor="knowledge-answer">答案 <b>*</b></label>
-        <div className="viewSwitch" role="group" aria-label="编辑视图">
-          {views.map(({ id, label, Icon }) => <button type="button" key={id}
-            aria-pressed={view === id} disabled={busy} onClick={() => setView(id)}>
-            <Icon size={15} />{label}
-          </button>)}
-        </div>
+      <div className="knowledgeLabelRow">
+        <label htmlFor="knowledge-title">标题</label>
+        <small role="status">{status}</small>
+        <button type="button" className="iconButton" aria-label="关闭" title="关闭" onClick={() => void close()}><X size={17} /></button>
       </div>
+      <textarea id="knowledge-title" rows={1} ref={titleInput} value={title} disabled={busy}
+        onChange={event => {
+          setTitle(event.target.value)
+          stage("title", formatOutlineTitle(event.target.value, initial.title.hasDivider))
+        }} />
+      <label id="knowledge-content-label" onClick={() => rich.current?.editor.commands.focus()}>内容</label>
       <div className="knowledgeBox">
-        {view !== "preview" && <div className="knowledgeToolbar" role="toolbar" aria-label="Markdown 格式工具">
-          {formats.map(({ label, Icon, before, after, placeholder, block }) => <button type="button" key={label} className="iconButton"
-            aria-label={label} title={label} disabled={busy} onMouseDown={event => event.preventDefault()}
-            onClick={() => insert(before, after, placeholder, block)}><Icon size={18} /></button>)}
+        <div className="knowledgeToolbar" role="toolbar" aria-label="内容格式">
+          {formats.map(({ name, label, Icon, apply }) => <button type="button" key={name} className="iconButton"
+            aria-label={label} title={label} aria-pressed={activeFormats.split(" ").includes(name)} disabled={busy}
+            onMouseDown={event => event.preventDefault()} onClick={() => { if (rich.current) apply(rich.current.editor) }}><Icon size={17} /></button>)}
           <button type="button" className="iconButton" aria-label="插入本地图片" title="插入本地图片" disabled={busy}
-            onMouseDown={event => event.preventDefault()} onClick={() => filePicker.current?.click()}><ImagePlus size={18} /></button>
-          <input type="file" ref={filePicker} accept="image/png,image/jpeg,image/webp,image/gif" hidden multiple
-            onChange={event => {
-              const files = Array.from(event.target.files ?? [])
-              event.target.value = ""
-              void insertImages(files)
-            }} />
-        </div>}
-        <div className={`knowledgePanes ${view}`}>
-          {view !== "preview" && <textarea id="knowledge-answer" ref={input} value={answer}
-            readOnly={busy} required spellCheck={false} placeholder="写下答案…" aria-label="答案 Markdown 内容"
-            onChange={event => setAnswer(event.target.value)}
-            onPaste={event => {
-              const files = Array.from(event.clipboardData.files)
-              if (files.length) { event.preventDefault(); void insertImages(files) }
-            }} />}
-          {view !== "edit" && <div className="knowledgePreviewPane" role="region" aria-label="答案预览">
-            <KnowledgePreview content={markdown} />
-          </div>}
+            onMouseDown={event => event.preventDefault()} onClick={() => picker.current?.click()}><ImagePlus size={17} /></button>
+          <input type="file" ref={picker} accept="image/png,image/jpeg,image/webp,image/gif" hidden multiple
+            onChange={event => { attach(Array.from(event.target.files ?? [])); event.target.value = "" }} />
         </div>
-        <div className="knowledgeStatus"><span>Markdown</span><span>{answer.length.toLocaleString()} 字符</span></div>
+        <div className="knowledgeBody" ref={host} />
       </div>
-      {error && <p className="knowledgeError" role="alert">{error}</p>}
+      {imageError && <p role="alert" className="knowledgeError">{imageError}</p>}
+      {saveError && <p role="alert" className="knowledgeError">{saveError}{" "}
+        <button type="button" onClick={onClose}>保留草稿并关闭</button></p>}
     </div>
-    <footer className="knowledgeFooter dialogActions">
-      <kbd>⌘ / Ctrl + Enter</kbd>
-      <button type="button" disabled={busy} onClick={close}>取消</button>
-      <button type="button" className="primary" disabled={busy} onClick={() => void save()}><Check size={16} />保存</button>
-    </footer>
   </dialog>
 }

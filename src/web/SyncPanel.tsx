@@ -167,7 +167,7 @@ export function SyncPanel({ embedded = false, compact = false }: {
           <strong>保留的编辑草稿</strong>
           <p>草稿与当前内容均会保留，请选择要采用的版本。</p>
           {pendingEditorDrafts().map(draft => <details key={draft.id}>
-            <summary>{draft.field === "title" ? "标题" : "备注"} · {draft.conflict ? "需要选择版本" : "等待保存"} · {new Date(draft.updatedAt).toLocaleTimeString()}</summary>
+            <summary>{draft.field === "title" ? "标题" : draft.field === "knowledge" ? "知识内容" : "备注"} · {draft.conflict ? "需要选择版本" : "等待保存"} · {new Date(draft.updatedAt).toLocaleTimeString()}</summary>
             <p>编辑草稿</p><pre>{draft.value || "（空内容）"}</pre>
             {draft.conflict && <><p>当前内容</p><pre>{draft.conflict.current === null ? "节点已删除，可下载备份保留草稿内容" : draft.conflict.current || "（空内容）"}</pre></>}
             {draft.conflict?.current !== null && <button disabled={busy} onClick={() => void act(() => resolveEditorDraft(draft.id, "draft"))}>采用此草稿</button>}

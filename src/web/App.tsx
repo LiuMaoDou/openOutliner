@@ -67,6 +67,7 @@ import {
 } from "./flatTree";
 
 import type { UpdateNodeInput } from "../backend/domain/types"
+import { draftPatch, type DraftField } from "./editorDrafts"
 import { KnowledgeEditor } from "./KnowledgeEditor"
 import { NodeRow } from "./NodeRow";
 import { OverdueTasks, NodeNotes, TagResultRow, RecycleBinRow, SystemTagGroupRow, SystemTaggedNodeRow,
@@ -540,11 +541,11 @@ export function App() {
 
   useEffect(() => {
     const saved = (event: Event) => {
-      const { nodeId, field, value } = (event as CustomEvent<{ nodeId: string; field: "title" | "body"; value: string }>).detail;
+      const { nodeId, field, value } = (event as CustomEvent<{ nodeId: string; field: DraftField; value: string }>).detail;
       if (value === undefined) return;
       const current = flatStateRef.current;
       if (!current || !hasNode(current, nodeId)) return;
-      const next = updateNode(current, nodeId, { [field]: readNodeDraft(nodeId, field) ?? value });
+      const next = updateNode(current, nodeId, draftPatch(field, readNodeDraft(nodeId, field) ?? value));
       flatStateRef.current = next;
       setFlatState(next);
       void loadOutlineHistory(workspaceIdRef.current).catch(toError(setError));
@@ -2522,30 +2523,10 @@ export function App() {
         </button>
         {knowledgeEditor && <KnowledgeEditor
           key={knowledgeEditor.id}
-          initial={{ title: splitOutlineTitle(knowledgeEditor.title).text, answer: knowledgeEditor.answer }}
+          nodeId={knowledgeEditor.id}
+          storedTitle={knowledgeEditor.title}
+          knowledge={knowledgeEditor.answer}
           onClose={() => setKnowledgeEditor(null)}
-          onSave={async (question, answer) => {
-            const { id, title, answer: previousAnswer } = knowledgeEditor
-            const nextTitle = formatOutlineTitle(question, splitOutlineTitle(title).hasDivider)
-            await flushNodeDraft(id, "title")
-            const patch = {
-              ...(nextTitle !== title ? { title: nextTitle } : {}),
-              ...(answer !== previousAnswer ? { knowledge: answer } : {})
-            }
-            await patchNode(id, { ...patch, expected: { title, knowledge: previousAnswer } })
-            const state = flatStateRef.current
-            if (state?.nodes[id]) {
-              const next = updateNode(state, id, patch)
-              flatStateRef.current = next
-              setFlatState(next)
-            }
-            setCollapsedKnowledge(current => {
-              if (!current.has(id)) return current
-              const next = new Set(current)
-              next.delete(id)
-              return next
-            })
-          }}
         />}
         {isMarkdownHelpOpen && (
           <div className="modalBackdrop" role="presentation" onClick={() => setIsMarkdownHelpOpen(false)}>

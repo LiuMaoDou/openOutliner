@@ -1,4 +1,13 @@
-export type DraftField = "title" | "body";
+export type DraftField = "title" | "body" | "knowledge"
+
+function isDraftField(value: unknown): value is DraftField {
+  return value === "title" || value === "body" || value === "knowledge"
+}
+
+// The journal uses text for all fields. In the outline, null means no attached knowledge.
+export function draftPatch(field: DraftField, value: string) {
+  return field === "knowledge" ? { knowledge: value.trim() ? value : null } : { [field]: value }
+}
 export interface EditorDraft {
   id: string;
   owner: string;
@@ -21,7 +30,7 @@ export function parseDraftBackup(value: unknown): EditorDraft[] {
   if (value === undefined) return [];
   if (!Array.isArray(value)) throw new Error("恢复备份中的编辑草稿格式无效。");
   return value.map(item => {
-    if (!item || typeof item !== "object" || typeof item.nodeId !== "string" || (item.field !== "title" && item.field !== "body") || typeof item.expected !== "string" || typeof item.value !== "string" || typeof item.updatedAt !== "string" || (item.archived !== undefined && typeof item.archived !== "boolean")) {
+    if (!item || typeof item !== "object" || typeof item.nodeId !== "string" || !isDraftField(item.field) || typeof item.expected !== "string" || typeof item.value !== "string" || typeof item.updatedAt !== "string" || (item.archived !== undefined && typeof item.archived !== "boolean")) {
       throw new Error("恢复备份中的编辑草稿格式无效。");
     }
     if (item.conflict && ((item.conflict.current !== null && typeof item.conflict.current !== "string") || typeof item.conflict.message !== "string")) throw new Error("恢复备份中的编辑冲突格式无效。");
@@ -43,7 +52,7 @@ export class DraftJournal {
     if (!raw) return;
     try {
       const value = JSON.parse(raw) as EditorDraft;
-      if (value.id === id && typeof value.nodeId === "string" && (value.field === "title" || value.field === "body") && typeof value.value === "string" && typeof value.expected === "string" &&
+      if (value.id === id && typeof value.nodeId === "string" && isDraftField(value.field) && typeof value.value === "string" && typeof value.expected === "string" &&
           (!value.restoreId || this.isRestoreCommitted(value.restoreId))) return value;
     } catch { /* An invalid entry must not replace application data. */ }
   }

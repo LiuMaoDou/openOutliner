@@ -550,9 +550,9 @@ export function NodeRow({
           hasComments && "hasComments"
         ].filter(Boolean).join(" ")}
         type="button"
-        title={node.knowledge ? (knowledgeCollapsed ? "展开答案 · 拖动以移动" : "折叠答案 · 拖动以移动") : canDrag ? "Drag to move an outline or drop onto a workspace" : "Move unavailable"}
+        title={node.knowledge ? (knowledgeCollapsed ? "展开内容 · 拖动以移动" : "折叠内容 · 拖动以移动") : canDrag ? "Drag to move an outline or drop onto a workspace" : "Move unavailable"}
         aria-expanded={node.knowledge ? !knowledgeCollapsed : undefined}
-        aria-label={node.knowledge ? (knowledgeCollapsed ? "展开知识答案" : "折叠知识答案") : hasComments ? "Move node; has comments" : "Move node"}
+        aria-label={node.knowledge ? (knowledgeCollapsed ? "展开知识内容" : "折叠知识内容") : hasComments ? "Move node; has comments" : "Move node"}
         disabled={!canDrag && !node.knowledge}
         onPointerDown={event => {
           if (canDrag) onMoveStart(event, node.knowledge ? onToggleKnowledge : undefined)
@@ -887,8 +887,8 @@ export function NodeRow({
         <Trash2 size={15} />
       </button>
       {node.knowledge && !knowledgeCollapsed && (
-        <div className="knowledgeAnswer" tabIndex={0} role="region" aria-label="知识答案"
-          title="双击编辑答案，或聚焦后按 Enter / F2"
+        <div className="knowledgeAnswer" tabIndex={0} role="region" aria-label="知识内容"
+          title="双击编辑内容，或聚焦后按 Enter / F2"
           onPointerDown={event => event.stopPropagation()}
           onClick={event => event.stopPropagation()}
           onDoubleClick={event => {

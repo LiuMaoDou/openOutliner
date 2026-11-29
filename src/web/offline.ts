@@ -9,7 +9,7 @@ import { OutlinerService, NotFoundError } from "../backend/services/outliner.js"
 import { CreationJournal, parseCreationBackup, replayCreation, type CreationIntent } from "./creationJournal";
 import { dispatch } from "../backend/shared/dispatch.js";
 import { changesBetween, mergeChanges, replaceSnapshot, applySnapshotChanges, snapshot, type Snapshot } from "../backend/shared/sync.js";
-import { DraftJournal, parseDraftBackup, type DraftField, type EditorDraft } from "./editorDrafts";
+import { DraftJournal, draftPatch, parseDraftBackup, type DraftField, type EditorDraft } from "./editorDrafts";
 import { backupBeforeSync, incomingRemovalConflicts, removesToday, type SnapshotBackup } from "../backend/shared/syncSafety.js";
 
 interface Conflict { current: Snapshot; conflicts: string[] }
@@ -164,7 +164,7 @@ export async function flushNodeDraft(nodeId: string, field: DraftField): Promise
     try {
       const service = new OutlinerService(sql);
       let current: string | null = null;
-      try { current = service.getNode(nodeId)[field]; } catch { /* A remote deletion is a recoverable draft conflict. */ }
+      try { current = service.getNode(nodeId)[field] ?? ""; } catch { /* A remote deletion is a recoverable draft conflict. */ }
       if (current === null || (current !== draft.expected && current !== draft.value)) {
         const message = current === null ? "编辑的节点已被删除，草稿已保留。" : "另一个页面或设备修改了同一字段，草稿与当前内容均已保留。";
         journal.conflict(draft, current, message);
@@ -172,7 +172,7 @@ export async function flushNodeDraft(nodeId: string, field: DraftField): Promise
         throw new Error(message);
       }
       if (current !== draft.value) {
-        dispatch(service, "PATCH", `/api/nodes/${nodeId}`, { [field]: draft.value });
+        dispatch(service, "PATCH", `/api/nodes/${nodeId}`, draftPatch(field, draft.value));
         state.bytes = db.export();
         await save(state);
         didSave = true;
@@ -183,6 +183,7 @@ export async function flushNodeDraft(nodeId: string, field: DraftField): Promise
       window.dispatchEvent(new CustomEvent("outliner-draft-saved", { detail: { nodeId, field, value: draft.value } }));
     } finally { db.close(); }
   }).catch(error => {
+    window.dispatchEvent(new CustomEvent("outliner-draft-error", { detail: { nodeId, field, error } }))
     if (!journal.get(nodeId, field)?.conflict) {
       const message = error instanceof Error ? error.message : "草稿尚未保存到本机数据库。";
       draftSaveErrors.set(key, message);
@@ -524,7 +525,7 @@ export async function resolveEditorDraft(id: string, choice: "draft" | "current"
       const { db, sql } = await openLocal(state.bytes);
       try {
         const service = new OutlinerService(sql);
-        const current = service.getNode(draft.nodeId)[draft.field];
+        const current = service.getNode(draft.nodeId)[draft.field] ?? "";
         const reviewed = draft.conflict ? draft.conflict.current : draft.expected;
         if (current !== reviewed && current !== draft.value) {
           journal.conflict(draft, current, "当前内容已更改，请查看两份内容后再选择。");
@@ -534,16 +535,16 @@ export async function resolveEditorDraft(id: string, choice: "draft" | "current"
         // Explicitly adopting a conflicting draft still retains the replaced
         // database version and both field values in the downloadable recovery.
         state.backups.push({ date: new Date().toISOString(), data: snapshot(sql) });
-        dispatch(service, "PATCH", `/api/nodes/${draft.nodeId}`, { [draft.field]: draft.value });
+        dispatch(service, "PATCH", `/api/nodes/${draft.nodeId}`, draftPatch(draft.field, draft.value));
         state.bytes = db.export();
         await save(state);
-        resolved.value = service.getNode(draft.nodeId)[draft.field];
+        resolved.value = service.getNode(draft.nodeId)[draft.field] ?? "";
       } finally { db.close(); }
     } else {
       const state = await read();
       if (state) {
         const { db, sql } = await openLocal(state.bytes);
-        try { resolved.value = new OutlinerService(sql).getNode(draft.nodeId)[draft.field]; }
+        try { resolved.value = new OutlinerService(sql).getNode(draft.nodeId)[draft.field] ?? ""; }
         catch { /* The node was deleted; retain its draft in the archive. */ }
         finally { db.close(); }
       }

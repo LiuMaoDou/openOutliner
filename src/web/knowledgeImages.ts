@@ -1,3 +1,5 @@
+import { defaultUrlTransform } from "react-markdown"
+
 const MAX_IMAGE_BYTES = 8 * 1024 * 1024;
 const IMAGE_TYPES = new Set([
   "image/png",
@@ -82,14 +84,14 @@ export async function prepareImage(file: File): Promise<string> {
 // outside the writing area, so selecting or editing prose stays responsive.
 const attachmentFooter = /(?:\n\n\[knowledge-image-[a-f\d-]{36}\]: data:image\/(?:png|jpeg|webp|gif);base64,[A-Za-z0-9+/]+=*)+$/i
 
-export function readKnowledgeAnswer(markdown: string) {
+export function readKnowledgeImages(markdown: string) {
   const footer = markdown.match(attachmentFooter)
   const images = new Map<string, string>()
   for (const line of footer?.[0].trim().split("\n\n") ?? []) {
     const separator = line.indexOf("]: ")
     images.set(line.slice(1, separator), line.slice(separator + 3))
   }
-  return { text: markdown.slice(0, footer?.index ?? markdown.length), images }
+  return images
 }
 
 export function writeKnowledgeAnswer(text: string, images: Map<string, string>) {
@@ -98,4 +100,10 @@ export function writeKnowledgeAnswer(text: string, images: Map<string, string>) 
     if (text.includes(`][${id}]`)) markdown += `\n\n[${id}]: ${url}`
   }
   return markdown
+}
+
+export function knowledgeImageUrl(url: string) {
+  if (!url) return ""
+  if (/^data:image\/(?:png|jpeg|webp|gif);base64,[A-Za-z0-9+/]+={0,2}$/.test(url)) return url
+  return defaultUrlTransform(url)
 }
