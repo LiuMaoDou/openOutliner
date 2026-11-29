@@ -58,8 +58,9 @@ export function KnowledgeEditor({ nodeId, storedTitle, knowledge, onClose }: {
   const [activeFormats, setActiveFormats] = useState("")
   const [preferredWidth, setPreferredWidth] = useState(() => readStoredPanelWidth(widthKey, defaultWidth, minEditorWidth, Number.MAX_SAFE_INTEGER))
   const [viewportWidth, setViewportWidth] = useState(() => document.documentElement.clientWidth)
-  const minWidth = Math.min(minEditorWidth, viewportWidth)
-  const maxWidth = viewportWidth > 600 ? viewportWidth - 40 : viewportWidth
+  const inset = viewportWidth > 600 ? 20 : 8
+  const maxWidth = viewportWidth - 2 * inset
+  const minWidth = Math.min(minEditorWidth, maxWidth)
   const width = clampPanelWidth(preferredWidth, minWidth, maxWidth)
   const resizeStart = useRef<{ x: number; width: number; pointerId: number } | null>(null)
   const pressedBackdrop = useRef(false)
@@ -179,7 +180,7 @@ export function KnowledgeEditor({ nodeId, storedTitle, knowledge, onClose }: {
     }
   }
 
-  return <dialog className="knowledgeEditor" ref={dialog} aria-label="知识编辑器" style={{ width }}
+  return <dialog className="knowledgeEditor" ref={dialog} aria-label="知识编辑器" style={{ width, top: inset, right: inset }}
     onPointerDownCapture={event => { pressedBackdrop.current = event.isPrimary && event.button === 0 && isBackdrop(event) }}
     onPointerCancel={() => { pressedBackdrop.current = false }}
     onClick={event => {

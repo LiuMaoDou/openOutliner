@@ -50,7 +50,11 @@ def check_knowledge(page, node):
     handle = editor.get_by_role("separator", name="调整知识编辑器宽度")
     edge = handle.bounding_box()
     start_x, start_y = edge["x"] + edge["width"] / 2, edge["y"] + edge["height"] / 2
-    initial_width = editor.bounding_box()["width"]
+    viewport = page.viewport_size
+    initial = editor.bounding_box()
+    initial_width = initial["width"]
+    assert initial["y"] == 20 and initial["x"] + initial_width == viewport["width"] - 20
+    assert initial["height"] < viewport["height"] / 2
     page.mouse.move(start_x, start_y)
     page.mouse.down()
     page.mouse.move(start_x - 100, start_y, steps=5)
@@ -61,7 +65,16 @@ def check_knowledge(page, node):
     expect(editor).to_have_css("width", resized_width)
     editor.get_by_role("textbox", name="标题").fill("Updated title")
     content = editor.get_by_role("textbox", name="内容")
+    content.fill("\n".join(f"Line {i}" for i in range(10)))
+    medium = editor.bounding_box()
+    assert initial["height"] < medium["height"] < viewport["height"] * .8 and medium["y"] == initial["y"]
+    content.fill("\n".join(f"Line {i}" for i in range(80)))
+    expect(editor).to_have_css("height", f"{viewport['height'] * .8:g}px")
+    toolbar_y = editor.get_by_role("toolbar").bounding_box()["y"]
+    assert editor.locator(".knowledgeBody").evaluate("el => { el.scrollTop = el.scrollHeight; return el.scrollTop > 0 }")
+    assert editor.get_by_role("toolbar").bounding_box()["y"] == toolbar_y
     content.fill("First fact")
+    expect(editor).to_have_css("height", f"{initial['height']:g}px")
     content.press("ControlOrMeta+a")
     editor.get_by_role("button", name="粗体").click()
     expect(content.locator("strong")).to_have_text("First fact")
@@ -83,7 +96,8 @@ def check_knowledge(page, node):
     page.mouse.up()
     expect(editor).to_be_visible()
     editor.get_by_role("textbox", name="标题").fill("Final title")
-    page.mouse.click(outside_x, inside["y"] + 15)
+    panel = editor.bounding_box()
+    page.mouse.click(panel["x"] + 30, panel["y"] + panel["height"] + 10)
     expect(editor).to_have_count(0)
     row.get_by_role("button", name="折叠知识内容").click()
     expect(row.locator(".knowledgeAnswer")).to_have_count(0)
@@ -91,9 +105,9 @@ def check_knowledge(page, node):
     row.get_by_role("button", name="展开知识内容").click()
     row.get_by_role("region", name="知识内容").press("F2")
     expect(editor).to_have_css("width", resized_width)
-    viewport = page.viewport_size
     page.set_viewport_size({"width": 375, "height": 700})
-    expect(editor).to_have_css("width", "375px")
+    expect(editor).to_have_css("width", "359px")
+    assert editor.bounding_box()["y"] == 8
     page.set_viewport_size(viewport)
     expect(editor).to_have_css("width", resized_width)
     handle.dblclick()
