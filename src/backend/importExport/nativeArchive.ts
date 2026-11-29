@@ -17,6 +17,7 @@ const object = (value: unknown): value is Record<string, unknown> => !!value && 
 function validHistoryNode(value: unknown): boolean {
   if (!object(value)) return false;
   return Object.entries(value).every(([key, field]) => {
+    if (key === "knowledge") return field === null || typeof field === "string";
     if (!historyFields.has(key)) return false;
     // Older versions accepted fractional positions and included them in undo history.
     if (key === "position") return typeof field === "number" && Number.isFinite(field) && Math.abs(field) <= Number.MAX_SAFE_INTEGER;
@@ -29,7 +30,7 @@ function validHistoryPayload(text: string): boolean {
   try {
     const value: unknown = JSON.parse(text);
     if (Array.isArray(value)) return value.every(row => validHistoryNode(row) && typeof row.id === "string" &&
-      Object.keys(row).length === historyFields.size);
+      !Object.hasOwn(row, "knowledge") && Object.keys(row).length === historyFields.size);
     return object(value) && value.version === 2 && object(value.nodes) &&
       Object.entries(value.nodes).every(([id, row]) => !!id && (row === null || validHistoryNode(row)));
   } catch { return false; }

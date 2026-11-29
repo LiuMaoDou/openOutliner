@@ -88,6 +88,23 @@ afterEach(() => {
 });
 
 describe("OutlinerService", () => {
+  it("saves knowledge alongside Notes and rejects stale edits atomically", () => {
+    const workspace = service.createWorkspace("Knowledge")
+    const node = service.createNode({ parentId: workspace.rootNodeId, title: "Question", body: "Private notes" })
+    const answer = "## Answer\n\n- **First fact**"
+    expect(node.knowledge).toBeNull()
+    service.updateNode(node.id, { knowledge: answer, expected: { knowledge: null } })
+    expect(service.searchNodes("First fact", workspace.id)).toEqual([service.getNode(node.id)])
+    expect(() => service.updateNode(node.id, {
+      title: "Stale question", knowledge: "Stale answer", expected: { knowledge: null }
+    })).toThrow()
+    expect(service.getNode(node.id)).toMatchObject({ title: "Question", knowledge: answer, body: "Private notes" })
+    service.undoOutline(workspace.id)
+    expect(service.getNode(node.id)).toMatchObject({ knowledge: null, body: "Private notes" })
+    service.redoOutline(workspace.id)
+    expect(service.getNode(node.id).knowledge).toBe(answer)
+  })
+
   it("keeps Today as a persistent independent list with undated items by default", () => {
     const other = service.createWorkspace("Today");
     const unrelated = service.createNode({ parentId: other.rootNodeId, title: "Other list item" });
@@ -1402,6 +1419,22 @@ describe("tree operations", () => {
 });
 
 describe("import/export", () => {
+  it("keeps Markdown answers separate from Notes and children through Markdown and OPML", () => {
+    const source = service.createWorkspace("Knowledge")
+    const knowledge = "## Answer\n\n- First\n- Second"
+    const node = service.createNode({ parentId: source.rootNodeId, title: "Question", knowledge, body: "Independent notes" })
+    service.createNode({ parentId: node.id, title: "Child" })
+    for (const [write, read] of [[exportMarkdown, importMarkdown], [exportOpml, importOpml]] as const) {
+      const content = write(service, source.id)
+      expect(content).toContain("## Answer")
+      const result = read(service, { content })
+      const tree = service.getTree(service.getWorkspace(result.workspaceId!).rootNodeId)
+      expect(tree.children[0]).toMatchObject({
+        title: "Question", knowledge, body: "Independent notes", children: [{ title: "Child", knowledge: null }]
+      })
+    }
+  })
+
   it("preserves workspace heading text and prose in Markdown import", () => {
     const content = "# Journal #2026\nThe introduction belongs in the outline.\n\n## Next section\n- Buy stamps";
     const result = importMarkdown(service, { content });
@@ -1886,6 +1919,8 @@ function testNode(
     position,
     title,
     body: "",
+    knowledge: null,
+    dueDate: null,
     done: false,
     collapsed: false,
     createdAt: "2026-01-01T00:00:00.000Z",

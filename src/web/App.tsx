@@ -66,6 +66,8 @@ import {
   hasNode
 } from "./flatTree";
 
+import type { UpdateNodeInput } from "../backend/domain/types"
+import { KnowledgeEditor } from "./KnowledgeEditor"
 import { NodeRow } from "./NodeRow";
 import { OverdueTasks, NodeNotes, TagResultRow, RecycleBinRow, SystemTagGroupRow, SystemTaggedNodeRow,
   buildSystemTagRows, systemTagRowKey } from "./OutlinePanels";
@@ -188,6 +190,7 @@ const PANEL_RESIZE_STEP = 16;
 const SIDEBAR_COLLAPSED_STORAGE_KEY = "openoutliner.sidebar-collapsed:v1";
 const COLLAPSED_WORKSPACE_FOLDERS_STORAGE_KEY = "openoutliner.collapsed-workspace-folders:v1";
 const COLLAPSED_WORKSPACES_STORAGE_KEY = "openoutliner.collapsed-workspaces:v1";
+const COLLAPSED_KNOWLEDGE_STORAGE_KEY = "openoutliner.collapsed-knowledge:v1"
 const COLLAPSED_SYSTEM_TAGS_STORAGE_KEY = "openoutliner.collapsed-system-tags:v1";
 const SIDEBAR_WIDTH_STORAGE_KEY = "openoutliner.sidebar-width";
 const INSPECTOR_WIDTH_STORAGE_KEY = "openoutliner.inspector-width";
@@ -239,6 +242,9 @@ export function App() {
       MAX_INSPECTOR_WIDTH
     )
   );
+  const [knowledgeEditor, setKnowledgeEditor] = useState<{ id: string; title: string; answer: string | null } | null>(null)
+  const [collapsedKnowledge, setCollapsedKnowledge] = useState(() => readStoredIdSet(COLLAPSED_KNOWLEDGE_STORAGE_KEY))
+  useEffect(() => { storeIdSet(COLLAPSED_KNOWLEDGE_STORAGE_KEY, collapsedKnowledge) }, [collapsedKnowledge])
   const [isMarkdownHelpOpen, setIsMarkdownHelpOpen] = useState(false);
   const [workspaceDragTarget, setWorkspaceDragTarget] = useState<WorkspaceDragTarget | null>(null);
   const [collapsedWorkspaceIds, setCollapsedWorkspaceIds] = useState<Set<string>>(() =>
@@ -780,7 +786,7 @@ export function App() {
   const selectionActions: OutlineSelectionActions | undefined = selectedNodeIds.size > 1 ? {
     canTranslate: selectedOutlines.some(node => splitOutlineTitle(node.title).text.trim()),
     canSplit: selectedOutlines.some(node => splitOutlineLines(node.title).length >= 2),
-    dividerAction: selectedOutlines.some(node => canAddOutlineDivider(node.title, node.body, node.childIds.length > 0))
+    dividerAction: selectedOutlines.some(node => !node.knowledge && canAddOutlineDivider(node.title, node.body, node.childIds.length > 0))
       ? "add"
       : selectedOutlines.some(node => splitOutlineTitle(node.title).hasDivider) ? "remove" : null
   } : undefined;
@@ -975,7 +981,7 @@ export function App() {
     return () => window.removeEventListener("keydown", handleOutlineHistoryShortcut);
   }, [outlineHistory.canRedo, outlineHistory.canUndo, runOutlineHistory]);
 
-  const patchNode = (id: string, patch: Partial<OutlineTreeNode>): Promise<void> => {
+  const patchNode = (id: string, patch: UpdateNodeInput): Promise<void> => {
     if (id.startsWith("temp-")) return Promise.resolve();
     const previous = nodePatchQueuesRef.current.get(id) ?? Promise.resolve();
     const request = previous
@@ -1068,6 +1074,7 @@ export function App() {
       position,
       title,
       body: "",
+      knowledge: null,
       dueDate: null,
       done: false,
       collapsed: false,
@@ -1133,6 +1140,7 @@ export function App() {
         position: draftPosition,
         title: latestTitle,
         body: durable?.body ?? draft?.body ?? created.body ?? "",
+        knowledge: created.knowledge ?? null,
         dueDate: draft?.dueDate ?? created.dueDate ?? null,
         done: draft?.done ?? created.done ?? false,
         collapsed: draft?.collapsed ?? created.collapsed ?? false,
@@ -1623,7 +1631,7 @@ export function App() {
 
   const cycleTheme = () => setTheme(nextTheme(theme));
 
-  const startNodeDrag = (node: FlatNodeData, event: PointerEvent<HTMLButtonElement>) => {
+  const startNodeDrag = (node: FlatNodeData, event: PointerEvent<HTMLButtonElement>, onTap?: () => void) => {
     if (isTagFiltering || isMovingToWorkspace || event.button !== 0) return;
     const currentState = flatStateRef.current;
     if (!currentState) return;
@@ -1637,6 +1645,8 @@ export function App() {
     const dragHandle = event.currentTarget;
     const pointerId = event.pointerId;
     dragHandle.setPointerCapture(pointerId);
+    const startX = event.clientX, startY = event.clientY
+    let tap = Boolean(onTap)
     let openedMobileSidebar = false;
     dragTargetRef.current = null;
     if (draggingIds.length > 1) {
@@ -1652,6 +1662,8 @@ export function App() {
 
     const move = (pointerEvent: globalThis.PointerEvent) => {
       if (pointerEvent.pointerId !== pointerId) return;
+      if (tap && Math.hypot(pointerEvent.clientX - startX, pointerEvent.clientY - startY) < 5) return
+      tap = false
       if (compactLayout && !mobileSidebarOpen && pointerEvent.clientX <= 32) {
         openedMobileSidebar = true;
         setMobileSidebarOpen(true);
@@ -1710,6 +1722,7 @@ export function App() {
       move(pointerEvent);
       const dropTarget = dragTargetRef.current;
       cleanup();
+      if (tap) { onTap?.(); return }
       if (dropTarget?.kind === "workspace") {
         moveOutlinesToWorkspace(movingIds, dropTarget.workspaceId, node.workspaceId).catch(toError(setError));
       } else if (dropTarget?.kind === "node") {
@@ -2507,6 +2520,33 @@ export function App() {
         >
           <PanelLeft size={18} />
         </button>
+        {knowledgeEditor && <KnowledgeEditor
+          key={knowledgeEditor.id}
+          initial={{ title: splitOutlineTitle(knowledgeEditor.title).text, answer: knowledgeEditor.answer }}
+          onClose={() => setKnowledgeEditor(null)}
+          onSave={async (question, answer) => {
+            const { id, title, answer: previousAnswer } = knowledgeEditor
+            const nextTitle = formatOutlineTitle(question, splitOutlineTitle(title).hasDivider)
+            await flushNodeDraft(id, "title")
+            const patch = {
+              ...(nextTitle !== title ? { title: nextTitle } : {}),
+              ...(answer !== previousAnswer ? { knowledge: answer } : {})
+            }
+            await patchNode(id, { ...patch, expected: { title, knowledge: previousAnswer } })
+            const state = flatStateRef.current
+            if (state?.nodes[id]) {
+              const next = updateNode(state, id, patch)
+              flatStateRef.current = next
+              setFlatState(next)
+            }
+            setCollapsedKnowledge(current => {
+              if (!current.has(id)) return current
+              const next = new Set(current)
+              next.delete(id)
+              return next
+            })
+          }}
+        />}
         {isMarkdownHelpOpen && (
           <div className="modalBackdrop" role="presentation" onClick={() => setIsMarkdownHelpOpen(false)}>
             <div
@@ -2883,7 +2923,15 @@ export function App() {
                           onOutdent={() => outdent(node).catch(toError(setError))}
                           onFocusPrevious={() => focusRelative(node, -1)}
                           onFocusNext={() => focusRelative(node, 1)}
-                          onMoveStart={event => startNodeDrag(node, event)}
+                          onMoveStart={(event, onTap) => startNodeDrag(node, event, onTap)}
+                          knowledgeCollapsed={collapsedKnowledge.has(node.id)}
+                          onToggleKnowledge={() => setCollapsedKnowledge(current => {
+                            const next = new Set(current)
+                            if (next.has(node.id)) next.delete(node.id)
+                            else next.add(node.id)
+                            return next
+                          })}
+                          onOpenKnowledge={title => setKnowledgeEditor({ id: node.id, title, answer: node.knowledge })}
                           onTagClick={tag => loadTagResults(tag.name).catch(toError(setError))}
                           onTagRemove={tag => unlinkNodeTag(node.id, tag).catch(toError(setError))}
                           tagCatalog={tags}

@@ -5,7 +5,7 @@ import { getDueReminderCutoff, getDueReminderNodes } from "../src/web/dueTasks.j
 
 const node = (id: string, title: string, children: OutlineTreeNode[] = [], patch: Partial<OutlineTreeNode> = {}): OutlineTreeNode => ({
   id, title, children, workspaceId: "workspace", parentId: null, position: 0,
-  body: "", dueDate: null, done: false, collapsed: false, createdAt: "", updatedAt: "", tags: [], fieldValues: [], ...patch
+  body: "", knowledge: null, dueDate: null, done: false, collapsed: false, createdAt: "", updatedAt: "", tags: [], fieldValues: [], ...patch
 });
 
 describe("due reminders", () => {

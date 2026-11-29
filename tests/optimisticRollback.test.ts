@@ -4,7 +4,7 @@ import { shouldCopyNodes } from "../src/web/selectionOwnership";
 import { moveNode, removeNode, updateNode, type FlatNodeData, type FlatTreeState } from "../src/web/flatTree";
 function tree(): FlatTreeState {
   const node = (id: string, parentId: string | null, position: number, childIds: string[] = []): FlatNodeData => ({
-    id, parentId, position, childIds, workspaceId: "w", title: id, body: "", dueDate: null,
+    id, parentId, position, childIds, workspaceId: "w", title: id, body: "", knowledge: null, dueDate: null,
     done: false, collapsed: false, createdAt: "", updatedAt: "", tags: [], fieldValues: []
   });
   return {rootId: "r", nodes: {r: node("r", null, 0, ["a", "b", "c"]), a: node("a", "r", 0), b: node("b", "r", 1), c: node("c", "r", 2)}};

@@ -37,7 +37,7 @@ export class SyncConflict extends Error {
 }
 // Deletion/restoration and concurrent content changes are semantic conflicts.
 // Position/timestamp-only changes may be ordinary sibling reordering.
-const nodeContentFields = ["title", "body", "due_date", "done", "collapsed", "parent_id", "workspace_id"] as const;
+const nodeContentFields = ["title", "body", "knowledge", "due_date", "done", "collapsed", "parent_id", "workspace_id"] as const;
 function lifecycleConflict(before: Row, local: Row, remote: Row): boolean {
   const localLifecycle = local.deleted_at !== before.deleted_at;
   const remoteLifecycle = remote.deleted_at !== before.deleted_at;

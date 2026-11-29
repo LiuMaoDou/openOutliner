@@ -46,6 +46,18 @@ test('fresh migration creates the current schema and version', t => {
   assert.equal(migrate(db), false);
 });
 
+test('version one databases and sync baselines gain knowledge without converting existing notes', t => {
+  const db = fresh(t);
+  seed(db);
+  db.exec("ALTER TABLE nodes DROP COLUMN knowledge; PRAGMA user_version=1;");
+  const base = snap(db);
+  assert.equal(migrate(db), true);
+  assert.deepEqual(upgradeSnapshot(base, db), snap(db));
+  const node = db.prepare("SELECT knowledge, body FROM nodes WHERE id='note'").get();
+  assert.equal(node.knowledge, null);
+  assert.equal(node.body, '原始笔记');
+});
+
 test('current unversioned database retains rows, metadata, history and custom ordering', t => {
   const db = fresh(t); seed(db); db.exec('PRAGMA user_version=0');
   const before = snap(db);

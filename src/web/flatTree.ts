@@ -16,6 +16,7 @@ export interface FlatNodeData {
   position: number;
   title: string;
   body: string;
+  knowledge: string | null;
   dueDate: string | null;
   done: boolean;
   collapsed: boolean;
@@ -97,7 +98,7 @@ export function searchNodeIds(state: FlatTreeState, query: string): string[] {
     const id = stack.pop()!;
     const node = state.nodes[id];
     if (!node) continue;
-    if (id !== state.rootId && `${node.title}\n${node.body}`.toLowerCase().includes(normalized)) ids.push(id);
+    if (id !== state.rootId && `${node.title}\n${node.body}\n${node.knowledge ?? ""}`.toLowerCase().includes(normalized)) ids.push(id);
     for (let index = node.childIds.length - 1; index >= 0; index -= 1) stack.push(node.childIds[index]);
   }
   return ids;

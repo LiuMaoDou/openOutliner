@@ -1,6 +1,6 @@
 import type { SqlDatabase } from "./sql.js";
 
-export const SCHEMA_VERSION = 1;
+export const SCHEMA_VERSION = 2;
 
 /** Version zero is the historical, unversioned schema. Never downgrade a newer database. */
 export function migrate(db: SqlDatabase): boolean {
@@ -11,7 +11,8 @@ export function migrate(db: SqlDatabase): boolean {
   if (version === SCHEMA_VERSION) return false;
   db.exec("SAVEPOINT upgrade_schema;");
   try {
-    migrateUnversioned(db);
+    if (version === 0) migrateUnversioned(db);
+    ensureColumn(db, "nodes", "knowledge", "TEXT");
     if (db.prepare("PRAGMA foreign_key_check").all().length) {
       throw new Error("Schema upgrade found inconsistent references. Original data has been retained.");
     }

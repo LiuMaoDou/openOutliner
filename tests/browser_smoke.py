@@ -38,6 +38,29 @@ READ_STATE = """() => new Promise((resolve,reject) => {
 })"""
 
 
+def check_knowledge(page, node):
+    row = page.locator(f'.nodeRow[data-node-id="{node["id"]}"]')
+    row.locator(".nodeTitlePreview").click(button="right")
+    page.get_by_role("menuitem", name="Add Knowledge").click()
+    editor = page.get_by_role("dialog", name="添加知识")
+    editor.get_by_label("问题").fill("Updated question")
+    answer = "## Answer\n\n- **First fact**"
+    editor.get_by_role("textbox", name="答案 Markdown 内容").fill(answer)
+    editor.get_by_role("button", name="分屏").click()
+    expect(editor.locator(".knowledgePreviewPane strong")).to_have_text("First fact")
+    editor.get_by_role("button", name="保存", exact=True).click()
+    expect(row.locator(".knowledgeAnswer h2")).to_have_text("Answer")
+    row.get_by_role("button", name="折叠知识答案").click()
+    expect(row.locator(".knowledgeAnswer")).to_have_count(0)
+    page.reload()
+    row.get_by_role("button", name="展开知识答案").click()
+    row.get_by_role("region", name="知识答案").press("F2")
+    editor = page.get_by_role("dialog", name="编辑知识")
+    expect(editor.get_by_label("问题")).to_have_value("Updated question")
+    expect(editor.get_by_role("textbox", name="答案 Markdown 内容")).to_have_value(answer)
+    editor.get_by_role("button", name="取消").click()
+
+
 def check_selected_outline_actions(page, selection, translation_route):
     rows = [page.locator(f'.nodeRow[data-node-id="{node["id"]}"]') for node in selection]
     previews = [row.locator(".nodeTitlePreview") for row in rows]
@@ -395,7 +418,7 @@ def run():
                                     const o=indexedDB.open('openoutliner-offline-v1',1);o.onsuccess=()=>{
                                       const db=o.result,tx=db.transaction('state'),s=tx.objectStore('state');
                                       let upgraded=false,backup=false;
-                                      s.get('current').onsuccess=e=>{upgraded=e.target.result?.schemaVersion===1};
+                                      s.get('current').onsuccess=e=>{upgraded=e.target.result?.schemaVersion===2};
                                       s.get('before-schema-0').onsuccess=e=>{backup=Boolean(e.target.result?.bytes)};
                                       tx.oncomplete=()=>{db.close();resolve(upgraded&&backup)};
                                     };
@@ -476,6 +499,7 @@ def run():
                                 assert page.locator(".nodeNotes").input_value() == foreign["body"]
                                 page.reload()
                                 foreign_title.get_by_text(translated, exact=True).wait_for(state="visible")
+                                check_knowledge(page, foreign)
                                 check_selected_outline_actions(page, selection, translation_route)
                                 assert not errors, errors
                                 print(f"PASS full app / {theme}: load, character selection, native selection, forward/reverse multi-row, transparent rows, persisted schema envelope upgrade")

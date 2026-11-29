@@ -62,6 +62,7 @@ interface OutlineNodeSnapshot {
   position: number;
   title: string;
   body: string;
+  knowledge: string | null;
   dueDate: string | null;
   done: boolean;
   collapsed: boolean;
@@ -606,8 +607,8 @@ export class OutlinerService {
         this.db
           .prepare(
             `INSERT INTO nodes
-              (id, workspace_id, parent_id, position, title, body, done, collapsed, created_at, updated_at)
-             VALUES (?, ?, ?, ?, ?, ?, ?, 0, ?, ?)`
+              (id, workspace_id, parent_id, position, title, body, knowledge, done, collapsed, created_at, updated_at)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?)`
           )
           .run(
             id,
@@ -616,6 +617,7 @@ export class OutlinerService {
             position,
             input.title ?? "",
             input.body ?? "",
+            normalizeKnowledge(input.knowledge ?? null),
             input.done ? 1 : 0,
             now,
             now
@@ -644,6 +646,20 @@ export class OutlinerService {
       sets.push("body = ?");
       values.push(input.body);
       fields.push("body");
+    }
+    if (input.knowledge !== undefined) {
+      const knowledge = normalizeKnowledge(input.knowledge)
+      if (knowledge !== node.knowledge) {
+        sets.push("knowledge = ?")
+        values.push(knowledge)
+        fields.push("knowledge")
+      }
+    }
+    for (const field of ["title", "knowledge"] as const) {
+      const expected = input.expected?.[field]
+      if (fields.includes(field) && expected !== undefined && expected !== node[field]) {
+        throw new ValidationError("此条目已在其他位置修改，请复制草稿并重新打开编辑器。")
+      }
     }
     if (input.dueDate !== undefined) {
       const dueDate = normalizeDueDate(input.dueDate);
@@ -946,7 +962,7 @@ export class OutlinerService {
     return this.transaction(() => {
       const hasChildren = this.db.prepare("SELECT 1 FROM nodes WHERE parent_id = ? AND deleted_at IS NULL LIMIT 1");
       const nodes = this.outlineActionNodes(ids).filter(node => enabled
-        ? canAddOutlineDivider(node.title, node.body, Boolean(hasChildren.get(node.id)))
+        ? !node.knowledge && canAddOutlineDivider(node.title, node.body, Boolean(hasChildren.get(node.id)))
         : splitOutlineTitle(node.title).hasDivider
       );
       if (nodes.length === 0) return [];
@@ -1118,7 +1134,7 @@ export class OutlinerService {
     const like = `%${query.trim()}%`;
     if (!query.trim()) return [];
 
-    const params: SqlValue[] = [like, like];
+    const params: SqlValue[] = [like, like, like];
     let workspaceClause = "";
     if (workspaceId) {
       workspaceClause = "AND workspace_id = ?";
@@ -1131,7 +1147,7 @@ export class OutlinerService {
         `SELECT * FROM nodes
          WHERE deleted_at IS NULL
            AND parent_id IS NOT NULL
-           AND (title LIKE ? OR body LIKE ?)
+           AND (title LIKE ? OR body LIKE ? OR knowledge LIKE ?)
            ${workspaceClause}
          ORDER BY updated_at DESC
          LIMIT ?`
@@ -1776,6 +1792,7 @@ export class OutlinerService {
       position: number(row.position),
       title: text(row.title),
       body: text(row.body),
+      knowledge: nullableText(row.knowledge),
       dueDate: nullableText(row.due_date),
       done: Boolean(number(row.done)),
       collapsed: Boolean(number(row.collapsed)),
@@ -1787,7 +1804,7 @@ export class OutlinerService {
 
   private applyOutlineDelta(workspaceId: string, delta: OutlineHistoryDelta): void {
     const columns: Record<keyof OutlineNodeSnapshot, string> = {
-      id: "id", parentId: "parent_id", position: "position", title: "title", body: "body",
+      id: "id", parentId: "parent_id", position: "position", title: "title", body: "body", knowledge: "knowledge",
       dueDate: "due_date", done: "done", collapsed: "collapsed", deletedAt: "deleted_at",
       createdAt: "created_at", updatedAt: "updated_at"
     };
@@ -1997,12 +2014,19 @@ function rowToNode(row: Row): OutlineNode {
     position: number(row.position),
     title: text(row.title),
     body: text(row.body),
+    knowledge: nullableText(row.knowledge),
     dueDate: nullableText(row.due_date),
     done: Boolean(number(row.done)),
     collapsed: Boolean(number(row.collapsed)),
     createdAt: text(row.created_at),
     updatedAt: text(row.updated_at)
   };
+}
+
+function normalizeKnowledge(value: string | null): string | null {
+  if (value === null) return null
+  if (typeof value !== "string" || !value.trim()) throw new ValidationError("A knowledge answer is required.")
+  return value
 }
 
 function normalizeDueDate(value: string | null): string | null {
@@ -2018,6 +2042,7 @@ function normalizeDueDate(value: string | null): string | null {
 function outlineUpdateLabel(fields: string[]): string {
   if (fields.length !== 1) return "Edit outline";
   if (fields[0] === "title") return "Edit title";
+  if (fields[0] === "knowledge") return "Edit knowledge"
   if (fields[0] === "body") return "Edit notes";
   if (fields[0] === "dueDate") return "Change date";
   if (fields[0] === "done") return "Toggle completion";

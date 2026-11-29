@@ -156,7 +156,7 @@ describe("daily WeChat due reminders", () => {
     const service = new WeChatReminderService(db, send, () => new Date("2026-11-13T01:00:00Z"));
     expect(await service.tick()).toBe(false);
     const node = task("中".repeat(200), "2026-11-13");
-    const insert = db.prepare("INSERT INTO nodes SELECT ?, workspace_id, parent_id, position, title, body, due_date, done, collapsed, deleted_at, created_at, updated_at FROM nodes WHERE id = ?");
+    const insert = db.prepare("INSERT INTO nodes (id, workspace_id, parent_id, position, title, body, due_date, done, collapsed, deleted_at, created_at, updated_at) SELECT ?, workspace_id, parent_id, position, title, body, due_date, done, collapsed, deleted_at, created_at, updated_at FROM nodes WHERE id = ?");
     for (let i = 0; i < 80; i++) insert.run(`large-${i}`, node.id);
     expect(await service.tick()).toBe(true);
     const message = send.mock.calls[0][0];

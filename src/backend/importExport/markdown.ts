@@ -1,6 +1,6 @@
 import type { OutlineTreeNode } from "../domain/types.js";
 import { type OutlinerService, ValidationError } from "../services/outliner.js";
-import { nodeExportMetadata, parseNodeExportMetadata } from "./metadata.js";
+import { exportedNote, nodeExportMetadata, parseNodeExportMetadata } from "./metadata.js";
 
 interface ParsedLine {
   kind: "bullet" | "heading";
@@ -10,6 +10,7 @@ interface ParsedLine {
   done: boolean;
   tags: string[];
   body: string[];
+  knowledge?: string;
   dueDate?: string | null;
   collapsed?: boolean;
 }
@@ -112,6 +113,7 @@ function importParsedLines(service: OutlinerService, parentId: string, parsed: P
       parentId: stack[safeLevel],
       title: line.title,
       body: line.body.join("\n"),
+      knowledge: line.knowledge,
       done: line.done
     });
     for (const tag of line.tags) {
@@ -177,8 +179,9 @@ function writeNode(lines: string[], node: OutlineTreeNode, depth: number): void 
   // The visible list stays readable in other Markdown tools. Metadata lets an
   // import distinguish note lists/code from outline children without losing text.
   lines.push(`${indent}  <!-- openoutliner-node:v1 ${encodeURIComponent(JSON.stringify(nodeExportMetadata(node)))} -->`);
-  if (node.body) {
-    for (const bodyLine of node.body.split(/\r\n|\r|\n/)) {
+  const note = exportedNote(node)
+  if (note) {
+    for (const bodyLine of note.split(/\r\n|\r|\n/)) {
       lines.push(`${indent}  ${bodyLine}`);
     }
   }
@@ -209,7 +212,8 @@ function parseMarkdownLines(content: string): ParsedLine[] {
         throw new ValidationError("The Markdown outline text or tags differ from their export metadata. Remove the metadata comment to import external edits as plain Markdown.");
       }
       Object.assign(target, node, { body: node.body.split("\n") });
-      const bodyLines = node.body ? node.body.split(/\r\n|\r|\n/) : [];
+      const note = exportedNote(node)
+      const bodyLines = note ? note.split(/\r\n|\r|\n/) : [];
       if (bodyLines.some((line, offset) => rawLines[index + offset + 1] !== `${indent}${line}`)) {
         throw new ValidationError("The Markdown export notes are truncated or differ from their metadata. Remove the metadata comment to import external edits as plain Markdown.");
       }

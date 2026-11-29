@@ -1,7 +1,7 @@
 import { XMLBuilder, XMLParser, XMLValidator } from "fast-xml-parser";
 import type { OutlineTreeNode, Workspace } from "../domain/types.js";
 import { type OutlinerService, ValidationError } from "../services/outliner.js";
-import { nodeExportMetadata, parseNodeExportMetadata } from "./metadata.js";
+import { exportedNote, nodeExportMetadata, parseNodeExportMetadata } from "./metadata.js";
 
 interface OpmlOutline {
   "@_text"?: string;
@@ -138,7 +138,8 @@ function nodeToOpml(node: OutlineTreeNode): OpmlOutline[] {
     "@_openoutlinerMetadata": JSON.stringify(nodeExportMetadata(node))
   };
   if (node.tags.length > 0) outline["@_tags"] = node.tags.map(tag => tag.name).join(" ");
-  if (node.body) outline["@__note"] = node.body;
+  const note = exportedNote(node)
+  if (note) outline["@__note"] = note
   if (node.dueDate) outline["@_dueDate"] = node.dueDate;
   if (node.collapsed) outline["@_collapsed"] = "true";
   if (children.length > 0) outline.outline = children;
@@ -153,7 +154,7 @@ function importOutlines(service: OutlinerService, outlines: OpmlOutline[], paren
     const metadata = outline["@_openoutlinerMetadata"] === undefined ? undefined : parseNodeExportMetadata(outline["@_openoutlinerMetadata"]);
     if (metadata && (
       normalizeXmlLineEndings(outline["@_text"] ?? "") !== normalizeXmlLineEndings(metadata.title.trim() || "(Untitled)") ||
-      normalizeXmlLineEndings(outlineBody(outline)) !== normalizeXmlLineEndings(metadata.body) ||
+      normalizeXmlLineEndings(outlineBody(outline)) !== normalizeXmlLineEndings(exportedNote(metadata)) ||
       (String(outline["@_done"]).toLowerCase() === "true") !== metadata.done ||
       normalizeXmlLineEndings(String(outline["@_tags"] ?? "")) !== normalizeXmlLineEndings(metadata.tags.join(" ")) ||
       (outline["@_dueDate"] ?? null) !== metadata.dueDate ||
@@ -173,6 +174,7 @@ function importOutlines(service: OutlinerService, outlines: OpmlOutline[], paren
       parentId: targetParentId,
       title,
       body: metadata?.body ?? outlineBody(outline),
+      knowledge: metadata?.knowledge,
       done: metadata?.done ?? String(outline["@_done"]).toLowerCase() === "true"
     });
     service.updateNode(node.id, {

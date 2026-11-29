@@ -27,6 +27,7 @@ export interface OutlineNode {
   position: number;
   title: string;
   body: string;
+  knowledge: string | null;
   dueDate: string | null;
   done: boolean;
   collapsed: boolean;
@@ -97,13 +98,16 @@ export interface CreateNodeInput {
   parentId: string;
   title: string;
   body?: string;
+  knowledge?: string | null;
   position?: number;
   done?: boolean;
 }
 
 export interface UpdateNodeInput {
+  expected?: { title?: string; knowledge?: string | null };
   title?: string;
   body?: string;
+  knowledge?: string | null;
   dueDate?: string | null;
   done?: boolean;
   collapsed?: boolean;

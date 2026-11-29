@@ -1,5 +1,6 @@
-import { Bold, CircleCheck, Copy, CalendarPlus, CalendarX2, Code2, FolderTree, Highlighter, Italic, Languages,
+import { BookOpen, Book, Bold, CircleCheck, Copy, CalendarPlus, CalendarX2, Code2, FolderTree, Highlighter, Italic, Languages,
   ListPlus, Ellipsis, Minus, Palette, Strikethrough, Trash2, X } from "lucide-react";
+import { KnowledgePreview } from "./KnowledgePreview"
 import ReactMarkdown from "react-markdown";
 import { createPortal } from "react-dom";
 import rehypeSanitize from "rehype-sanitize";
@@ -60,6 +61,9 @@ export function NodeRow({
   onFocusPrevious,
   onFocusNext,
   onMoveStart,
+  onOpenKnowledge,
+  knowledgeCollapsed,
+  onToggleKnowledge,
   onTagClick,
   onTagRemove,
   tagCatalog,
@@ -101,7 +105,10 @@ export function NodeRow({
   onOutdent: () => void;
   onFocusPrevious: () => void;
   onFocusNext: () => void;
-  onMoveStart: (event: PointerEvent<HTMLButtonElement>) => void;
+  onMoveStart: (event: PointerEvent<HTMLButtonElement>, onTap?: () => void) => void;
+  onOpenKnowledge: (title: string) => void
+  knowledgeCollapsed: boolean
+  onToggleKnowledge: () => void
   onTagClick: (tag: Tag) => void;
   onTagRemove: (tag: Tag) => void;
   tagCatalog: Tag[];
@@ -128,10 +135,10 @@ export function NodeRow({
   const [storedTitle, setStoredTitle] = useState(() => readNodeDraft(node.id, "title") ?? node.title);
   const { text: localTitle, hasDivider } = splitOutlineTitle(storedTitle);
   const { text: previewTitle } = splitOutlineTitle(node.title);
-  const hasOutlineContent = Boolean(node.body.trim() || node.childIds.length);
+  const hasOutlineContent = Boolean(node.body.trim() || node.knowledge || node.childIds.length);
   const showDivider = hasDivider && !previewTitle.trim() && !hasOutlineContent;
   const dividerAction = selectionActions ? selectionActions.dividerAction : hasDivider ? "remove"
-    : canAddOutlineDivider(storedTitle, node.body, !!node.childIds.length) ? "add" : null;
+    : !node.knowledge && canAddOutlineDivider(storedTitle, node.body, !!node.childIds.length) ? "add" : null;
   const setLocalTitle = (text: string) => setStoredTitle(formatOutlineTitle(text, hasDivider));
   const lastStagedTitleRef = useRef(storedTitle);
   const [markdownMenu, setMarkdownMenu] = useState<MarkdownContextMenuState | null>(null);
@@ -331,7 +338,7 @@ export function NodeRow({
 
   const openNodeContextMenu = (clientX: number, clientY: number) => {
     const menuWidth = 220;
-    const menuHeight = 242;
+    const menuHeight = 280;
     setMarkdownMenu(null);
     setNodeContextMenu({
       x: Math.max(12, Math.min(clientX, window.innerWidth - menuWidth - 12)),
@@ -341,6 +348,7 @@ export function NodeRow({
 
   const rowClassName = [
     "nodeRow",
+    node.knowledge && "knowledgeRow",
     selected ? "selected" : "",
     selectionPosition ? `selection-${selectionPosition}` : "",
     active ? "active" : "",
@@ -352,6 +360,12 @@ export function NodeRow({
     .filter(Boolean)
     .join(" ");
   const childCountLabel = getChildCountLabel(node.childIds.length);
+  const openKnowledge = () => {
+    flushTitle(localTitle)
+    titleInputRef.current?.blur()
+    setNodeContextMenu(null)
+    onOpenKnowledge(formatOutlineTitle(localTitle, hasDivider))
+  }
   const hasComments = node.body.trim().length > 0;
   const renderTitleLiterally = isMarkdownThematicBreak(previewTitle);
   const openDatePicker = () => {
@@ -491,6 +505,12 @@ export function NodeRow({
       data-active={active ? "true" : "false"}
       style={{ "--depth": depth } as CSSProperties}
       onPointerDown={onSelectionStart}
+      onKeyDown={event => {
+        if (node.knowledge && event.key === "F2" && !event.nativeEvent.isComposing) {
+          event.preventDefault()
+          openKnowledge()
+        }
+      }}
       onContextMenu={event => {
         if (node.id.startsWith("temp-")) return;
         event.preventDefault();
@@ -530,12 +550,20 @@ export function NodeRow({
           hasComments && "hasComments"
         ].filter(Boolean).join(" ")}
         type="button"
-        title={canDrag ? "Drag to move an outline or drop onto a workspace" : "Move unavailable"}
-        aria-label={hasComments ? "Move node; has comments" : "Move node"}
-        disabled={!canDrag}
-        onPointerDown={onMoveStart}
+        title={node.knowledge ? (knowledgeCollapsed ? "展开答案 · 拖动以移动" : "折叠答案 · 拖动以移动") : canDrag ? "Drag to move an outline or drop onto a workspace" : "Move unavailable"}
+        aria-expanded={node.knowledge ? !knowledgeCollapsed : undefined}
+        aria-label={node.knowledge ? (knowledgeCollapsed ? "展开知识答案" : "折叠知识答案") : hasComments ? "Move node; has comments" : "Move node"}
+        disabled={!canDrag && !node.knowledge}
+        onPointerDown={event => {
+          if (canDrag) onMoveStart(event, node.knowledge ? onToggleKnowledge : undefined)
+        }}
+        onClick={event => {
+          if (node.knowledge && (!canDrag || event.detail === 0)) onToggleKnowledge()
+        }}
       >
-        <span className="nodeDot" />
+        {node.knowledge
+          ? knowledgeCollapsed ? <Book size={17} /> : <BookOpen size={17} />
+          : <span className="nodeDot" />}
       </button>
       <div className="nodeTitleCell">
         <textarea
@@ -858,6 +886,23 @@ export function NodeRow({
       <button className="iconButton danger" type="button" title="Delete" onClick={() => onDelete()}>
         <Trash2 size={15} />
       </button>
+      {node.knowledge && !knowledgeCollapsed && (
+        <div className="knowledgeAnswer" tabIndex={0} role="region" aria-label="知识答案"
+          title="双击编辑答案，或聚焦后按 Enter / F2"
+          onPointerDown={event => event.stopPropagation()}
+          onClick={event => event.stopPropagation()}
+          onDoubleClick={event => {
+            if (!(event.target as HTMLElement).closest("a")) openKnowledge()
+          }}
+          onKeyDown={event => {
+            if (event.target === event.currentTarget && event.key === "Enter") {
+              event.preventDefault()
+              openKnowledge()
+            }
+          }}>
+          <KnowledgePreview content={node.knowledge} />
+        </div>
+      )}
       {markdownMenu && createPortal(
         <div
           ref={markdownMenuRef}
@@ -963,6 +1008,10 @@ export function NodeRow({
           >
             <Copy size={16} />
             <span>Copy</span>
+          </button>
+          <button type="button" role="menuitem" disabled={Boolean(selectionActions)} onClick={openKnowledge}>
+            <BookOpen size={16} />
+            <span>{node.knowledge ? "Edit Knowledge" : "Add Knowledge"}</span>
           </button>
           <button
             type="button"
