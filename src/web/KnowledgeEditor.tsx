@@ -144,17 +144,17 @@ export function KnowledgeEditor({ initial, onSave, onClose }: {
       }
     }}>
     <header className="knowledgeHeader">
-      <BookOpen size={21} aria-hidden="true" />
+      <span className="knowledgeHeaderIcon" aria-hidden="true"><BookOpen size={17} /></span>
       <h2 id="knowledge-heading">{initial.answer === null ? "添加知识" : "编辑知识"}</h2>
       <button type="button" className="iconButton" aria-label="关闭" onClick={close} disabled={busy}><X size={18} /></button>
     </header>
     <div className="knowledgeForm">
       <label htmlFor="knowledge-question">问题 <b>*</b></label>
-      <textarea id="knowledge-question" rows={2} ref={question} value={title} disabled={busy}
+      <textarea id="knowledge-question" rows={1} ref={question} value={title} disabled={busy}
         required onChange={event => setTitle(event.target.value)} />
       <div className="knowledgeAnswerHeading">
         <label htmlFor="knowledge-answer">答案 <b>*</b></label>
-        <div className="knowledgeViews" role="group" aria-label="编辑视图">
+        <div className="viewSwitch" role="group" aria-label="编辑视图">
           {views.map(({ id, label, Icon }) => <button type="button" key={id}
             aria-pressed={view === id} disabled={busy} onClick={() => setView(id)}>
             <Icon size={15} />{label}
@@ -163,10 +163,10 @@ export function KnowledgeEditor({ initial, onSave, onClose }: {
       </div>
       <div className="knowledgeBox">
         {view !== "preview" && <div className="knowledgeToolbar" role="toolbar" aria-label="Markdown 格式工具">
-          {formats.map(({ label, Icon, before, after, placeholder, block }) => <button type="button" key={label}
+          {formats.map(({ label, Icon, before, after, placeholder, block }) => <button type="button" key={label} className="iconButton"
             aria-label={label} title={label} disabled={busy} onMouseDown={event => event.preventDefault()}
             onClick={() => insert(before, after, placeholder, block)}><Icon size={18} /></button>)}
-          <button type="button" aria-label="插入本地图片" title="插入本地图片" disabled={busy}
+          <button type="button" className="iconButton" aria-label="插入本地图片" title="插入本地图片" disabled={busy}
             onMouseDown={event => event.preventDefault()} onClick={() => filePicker.current?.click()}><ImagePlus size={18} /></button>
           <input type="file" ref={filePicker} accept="image/png,image/jpeg,image/webp,image/gif" hidden multiple
             onChange={event => {
@@ -174,7 +174,6 @@ export function KnowledgeEditor({ initial, onSave, onClose }: {
               event.target.value = ""
               void insertImages(files)
             }} />
-          <small>Markdown</small>
         </div>}
         <div className={`knowledgePanes ${view}`}>
           {view !== "preview" && <textarea id="knowledge-answer" ref={input} value={answer}
@@ -188,14 +187,14 @@ export function KnowledgeEditor({ initial, onSave, onClose }: {
             <KnowledgePreview content={markdown} />
           </div>}
         </div>
-        <div className="knowledgeStatus"><span>支持 Markdown 语法</span><span>{answer.length.toLocaleString()} 字符</span></div>
+        <div className="knowledgeStatus"><span>Markdown</span><span>{answer.length.toLocaleString()} 字符</span></div>
       </div>
       {error && <p className="knowledgeError" role="alert">{error}</p>}
     </div>
-    <footer className="knowledgeFooter">
-      <span>⌘ / Ctrl + Enter</span>
+    <footer className="knowledgeFooter dialogActions">
+      <kbd>⌘ / Ctrl + Enter</kbd>
       <button type="button" disabled={busy} onClick={close}>取消</button>
-      <button type="button" className="knowledgeSave" disabled={busy} onClick={() => void save()}><Check size={16} />保存</button>
+      <button type="button" className="primary" disabled={busy} onClick={() => void save()}><Check size={16} />保存</button>
     </footer>
   </dialog>
 }

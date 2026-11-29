@@ -116,7 +116,7 @@ export function Calendar({ workspaces, search, onOpen }: {
             {workspaces.map(workspace => <option key={workspace.id} value={workspace.id}>{workspace.name}</option>)}
           </select>
           <button className="calendarTodayButton" type="button" onClick={() => { const key = calendarDateKey(new Date()); setToday(key); setSelectedDay(key); setMonth(calendarDate(key)); setView("month") }}>Today</button>
-          <div className="calendarViewSwitch" aria-label="Calendar view">
+          <div className="viewSwitch" aria-label="Calendar view">
             <button type="button" aria-pressed={view === "month"} onClick={() => setView("month")}><CalendarDays size={15} /> Month</button>
             <button type="button" aria-pressed={view === "agenda"} onClick={() => setView("agenda")}><List size={15} /> Schedule</button>
           </div>

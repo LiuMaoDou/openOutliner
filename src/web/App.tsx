@@ -2628,7 +2628,7 @@ export function App() {
                 </p>
                 <small>The outline will no longer appear in the current workspace.</small>
               </div>
-              <div className="convertWorkspaceActions">
+              <div className="convertWorkspaceActions dialogActions">
                 <button
                   type="button"
                   disabled={isConvertingWorkspace}

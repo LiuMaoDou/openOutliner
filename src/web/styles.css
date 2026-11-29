@@ -1086,6 +1086,10 @@ body.isResizingPanel .appShell {
   display: grid;
   place-items: start center;
   padding: 76px 16px 16px;
+}
+
+.modalBackdrop,
+.knowledgeEditor::backdrop {
   background: rgba(9, 9, 11, 0.28);
 }
 
@@ -1236,6 +1240,39 @@ body.isResizingPanel .appShell {
   line-height: 1.45;
 }
 
+.viewSwitch {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 4px;
+  background: var(--muted);
+  border-radius: 10px;
+}
+
+.viewSwitch button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  min-height: 34px;
+  padding: 6px 10px;
+  color: var(--muted-foreground);
+  background: transparent;
+  border: 1px solid transparent;
+  border-radius: 7px;
+  font-size: 13px;
+}
+
+.viewSwitch button:hover:not(:disabled) {
+  color: var(--foreground);
+}
+
+.viewSwitch button[aria-pressed="true"] {
+  color: var(--foreground);
+  background: var(--background);
+  box-shadow: var(--shadow-sm);
+}
+
 .convertWorkspaceActions {
   grid-column: 1 / -1;
   display: flex;
@@ -1244,7 +1281,7 @@ body.isResizingPanel .appShell {
   margin-top: 4px;
 }
 
-.convertWorkspaceActions button {
+.dialogActions button {
   min-width: 82px;
   height: 34px;
   color: var(--secondary-foreground);
@@ -1252,17 +1289,17 @@ body.isResizingPanel .appShell {
   border: 1px solid var(--border);
 }
 
-.convertWorkspaceActions button:hover:not(:disabled) {
+.dialogActions button:hover:not(:disabled) {
   background: var(--accent);
 }
 
-.convertWorkspaceActions button.primary {
+.dialogActions button.primary {
   color: var(--primary-foreground);
   background: var(--primary);
   border-color: var(--primary);
 }
 
-.convertWorkspaceActions button.primary:hover:not(:disabled) {
+.dialogActions button.primary:hover:not(:disabled) {
   background: var(--primary-hover);
 }
 
@@ -1970,7 +2007,7 @@ body.isSelectingNodes .nodeTitlePreview {
   opacity: 0.24;
 }
 
-.dragHandle.done .nodeDot {
+.dragHandle.done > :is(.nodeDot, svg) {
   color: var(--success);
 }
 
@@ -1980,7 +2017,7 @@ body.isSelectingNodes .nodeTitlePreview {
     0 0 0 3px color-mix(in srgb, currentColor 20%, transparent);
 }
 
-.dragHandle.hasComments .nodeDot {
+.dragHandle.hasComments > :is(.nodeDot, svg) {
   color: var(--text-color-blue);
 }
 
@@ -2224,7 +2261,8 @@ body.isSelectingNodes .nodeTitlePreview {
   color: var(--muted-foreground);
 }
 
-.nodeTitlePreview code {
+.nodeTitlePreview code,
+.knowledgeMarkdown :not(pre) > code {
   display: inline-flex;
   max-width: 100%;
   padding: 1px 5px;
@@ -2238,7 +2276,8 @@ body.isSelectingNodes .nodeTitlePreview {
   font-size: 0.86em;
 }
 
-.nodeTitlePreview mark {
+.nodeTitlePreview mark,
+.knowledgeMarkdown mark {
   padding: 0 2px;
   color: var(--highlight-foreground);
   background: var(--highlight-background);
@@ -2280,14 +2319,16 @@ body.isSelectingNodes .nodeTitlePreview {
   color: var(--text-color-gray);
 }
 
-.nodeTitleLink {
+.nodeTitleLink,
+.knowledgeMarkdown a {
   color: var(--foreground);
   cursor: pointer;
   text-decoration: underline;
   text-underline-offset: 2px;
 }
 
-.nodeTitleLink:hover {
+.nodeTitleLink:hover,
+.knowledgeMarkdown a:hover {
   color: var(--accent-foreground);
   text-decoration-thickness: 2px;
 }
