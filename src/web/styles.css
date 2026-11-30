@@ -1333,7 +1333,9 @@ body.isResizingPanel .appShell {
   overflow: hidden;
   background-color: var(--outline-grid-surface);
   background-image:
-    linear-gradient(to bottom, color-mix(in srgb, var(--outline-grid-surface) 25%, transparent) 15%, var(--outline-grid-surface) 100%),
+    linear-gradient(to bottom,
+      color-mix(in srgb, var(--outline-grid-surface) 25%, transparent) 35%,
+      color-mix(in srgb, var(--outline-grid-surface) 55%, transparent) 100%),
     linear-gradient(var(--outline-grid-line) 1px, transparent 1px),
     linear-gradient(90deg, var(--outline-grid-line) 1px, transparent 1px);
   background-size: 100% 100%, 32px 32px, 32px 32px;
