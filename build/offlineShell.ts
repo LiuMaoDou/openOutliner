@@ -17,8 +17,7 @@ export function offlineAssets(bundle: OutputBundle): { shell: string[]; assets: 
     if (entry.type === "chunk") entry.imports.forEach(visit);
   };
   for (const [name, entry] of Object.entries(bundle)) {
-    const outlineArtwork = entry.type === "asset" && entry.originalFileNames?.includes("src/web/assets/tiger-line.png");
-    if ((entry.type === "chunk" && entry.isEntry) || /\.(css|wasm)$/.test(name) || outlineArtwork) visit(name);
+    if ((entry.type === "chunk" && entry.isEntry) || /\.(css|wasm)$/.test(name)) visit(name);
   }
   return {
     shell: [...shell],

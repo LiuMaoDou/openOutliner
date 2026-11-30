@@ -156,7 +156,7 @@
   --topbar-background: rgba(42, 46, 54, 0.92);
   --surface: #373c46;
   --content-surface: #30353e;
-  --content-art: #68766e;
+  --content-art: rgba(80, 91, 85, 0.8);
   --outline-grid-line: rgba(171, 184, 210, 0.075);
   --content-shadow:
     0 6px 20px rgba(12, 16, 24, 0.15),
