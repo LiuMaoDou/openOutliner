@@ -23,7 +23,7 @@ export function SyncPanel({ embedded = false, compact = false }: {
   const triggerRef = useRef<HTMLButtonElement | null>(null);
   const detailsRef = useRef<HTMLElement | null>(null);
   const recoveryInputRef = useRef<HTMLInputElement | null>(null);
-  const attention = status.localSaveError ? "保存失败" : status.draftConflicts?.length ? "编辑冲突" : status.pendingCreations ? "新建草稿" : status.conflict ? "同步冲突" : status.needsLogin ? "需要登录" : !status.ready && status.error ? "尚未就绪" : update.available ? "有更新" : "";
+  const attention = status.localSaveError ? "保存失败" : status.draftConflicts?.length ? "编辑冲突" : status.conflict ? "同步冲突" : status.needsLogin ? "需要登录" : !status.ready && status.error ? "尚未就绪" : update.available ? "有更新" : "";
   const forcedOpen = Boolean(status.needsLogin || !status.ready);
   const detailsVisible = open || forcedOpen;
   const closePanel = () => { setOpen(false); triggerRef.current?.focus({ preventScroll: true }); };
