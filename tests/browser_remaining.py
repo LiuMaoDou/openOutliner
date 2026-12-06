@@ -23,6 +23,39 @@ def switch(page, workspace, first):
     row(page, first).locator('.nodeTitlePreview').wait_for(state='visible')
 
 
+def system_drop_check(browser, base):
+    source = request(base, '/api/workspaces', {'name': 'System drop source'})
+    targets = ['Inbox', 'Today', 'Week', 'Month', 'Year', 'Life', 'Inbox']
+    nodes = [request(base, '/api/nodes', {'parentId': source['rootNodeId'], 'title': f'Outline {i}'})
+             for i, _ in enumerate(targets)]
+    child = request(base, '/api/nodes', {'parentId': nodes[0]['id'], 'title': 'Child outline'})
+    assert not any(workspace['id'].startswith('system:') for workspace in request(base, '/api/workspaces'))
+    with browser.new_context(viewport={'width': 1440, 'height': 1000}) as context:
+        page = context.new_page()
+        page.goto(base)
+        page.locator('#sidebar-system-workspaces').wait_for(state='visible')
+        switch(page, source, nodes[0])
+        context.set_offline(True)
+        for index, (node, name) in enumerate(zip(nodes, targets)):
+            handle = row(page, node).locator('.dragHandle')
+            target = page.locator('#sidebar-system-workspaces').get_by_role('button', name=name, exact=True)
+            start, end = handle.bounding_box(), target.bounding_box()
+            assert start and end
+            page.mouse.move(start['x'] + start['width'] / 2, start['y'] + start['height'] / 2)
+            page.mouse.down()
+            page.mouse.move(end['x'] + end['width'] / 2, end['y'] + end['height'] / 2, steps=12)
+            expect(target).to_have_class('systemWorkspaceItem outlineDropTarget')
+            expect(page.locator('.dragPreview')).to_have_text(f'Outline {index} → {name}')
+            page.mouse.up()
+            expect(page.get_by_role('heading', name=name, exact=True)).to_be_visible()
+            expect(row(page, node)).to_be_visible()
+            if name == 'Inbox':
+                expect(row(page, child)).to_be_visible()
+            if index < len(nodes) - 1:
+                switch(page, source, nodes[index + 1])
+                expect(row(page, node)).to_have_count(0)
+
+
 def point(page, node, text):
     return row(page, node).locator('.nodeTitlePreview').evaluate("""(root, text) => {
       const walk=document.createTreeWalker(root, NodeFilter.SHOW_TEXT); let node;
@@ -403,6 +436,8 @@ def run():
                         sync_committed_edit_despite_draft_failure(browser, base, nodes[0], nodes[1])
                         failed_attachment_cannot_replace_archive(browser, base, nodes[0], nodes[2])
                         print('PASS transient storage startup, draft failure isolation, and atomic recovery', flush=True)
+                        system_drop_check(browser, base)
+                        print('PASS offline outline drops onto all System lists', flush=True)
                     finally:browser.close()
             finally:
                 server.terminate()

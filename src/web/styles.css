@@ -811,7 +811,8 @@ body.isResizingPanel .appShell {
   font-weight: 750;
 }
 
-.workspaceItem.outlineDropTarget {
+.workspaceItem.outlineDropTarget,
+.systemWorkspaceItem.outlineDropTarget {
   color: var(--foreground);
   background: var(--selected);
   border-color: var(--drop-indicator);

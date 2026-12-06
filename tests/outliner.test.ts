@@ -507,6 +507,25 @@ describe("OutlinerService", () => {
     expect(service.getNode(child.id).workspaceId).toBe(target.id);
   });
 
+  it("creates an unopened system list and moves the outline tree in the same transaction", () => {
+    const source = service.createWorkspace("Source")
+    const parent = service.createNode({ parentId: source.rootNodeId, title: "Move this" })
+    const child = service.createNode({ parentId: parent.id, title: "Child" })
+    const workspaceId = "system:inbox"
+    const move = () => dispatch(service, "POST", "/api/nodes/move-to-workspace", { ids: [parent.id], workspaceId })
+
+    db.exec(`CREATE TEMP TRIGGER fail_move BEFORE UPDATE OF workspace_id ON nodes
+      WHEN NEW.workspace_id = 'system:inbox' BEGIN SELECT RAISE(ABORT, 'Move failed'); END`)
+    expect(move).toThrow("Move failed")
+    expect(service.listWorkspaces().map(workspace => workspace.id)).toEqual([source.id])
+    expect(service.getNode(parent.id).parentId).toBe(source.rootNodeId)
+
+    db.exec("DROP TRIGGER fail_move")
+    expect(move()).toMatchObject([{ id: parent.id, workspaceId, parentId: "system:inbox:root" }])
+    expect(service.listChildren(source.rootNodeId)).toEqual([])
+    expect(service.getNode(child.id)).toMatchObject({ parentId: parent.id, workspaceId })
+  })
+
   it("stores and clears an optional node date", () => {
     const workspace = service.createWorkspace("Dates");
     const node = service.createNode({ parentId: workspace.rootNodeId, title: "Review" });

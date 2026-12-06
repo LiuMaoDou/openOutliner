@@ -782,7 +782,8 @@ export function App() {
     [flatState, dueReminderCutoff, allDueReminderNodes]
   );
   const draggingNodeIds = useMemo(() => new Set(dragState?.draggingIds ?? []), [dragState?.draggingIds]);
-  const outlineDropWorkspace = workspaces.find(workspace => workspace.id === dragState?.overWorkspaceId);
+  const outlineDropWorkspace = getSystemWorkspace(dragState?.overWorkspaceId)
+    ?? workspaces.find(workspace => workspace.id === dragState?.overWorkspaceId)
   const workspacesByParent = useMemo(() => {
     const map = new Map<string | null, Workspace[]>();
     for (const workspace of workspaces) {
@@ -1694,10 +1695,10 @@ export function App() {
         y: pointerEvent.clientY
       };
       const element = document.elementFromPoint(pointerEvent.clientX, pointerEvent.clientY);
-      const workspaceElement = element?.closest<HTMLElement>("[data-workspace-drop-id]");
-      const targetWorkspaceId = workspaceElement?.dataset.workspaceDropId;
+      const workspaceElement = element?.closest<HTMLElement>("[data-system-workspace-drop-id], [data-workspace-drop-id]")
+      const targetWorkspaceId = workspaceElement?.dataset.systemWorkspaceDropId ?? workspaceElement?.dataset.workspaceDropId
       if (targetWorkspaceId && targetWorkspaceId !== node.workspaceId
-        && workspaces.some(workspace => workspace.id === targetWorkspaceId)) {
+        && (getSystemWorkspace(targetWorkspaceId) || workspaces.some(workspace => workspace.id === targetWorkspaceId))) {
         dragTargetRef.current = { kind: "workspace", workspaceId: targetWorkspaceId };
         setDragState({ ...nextDragState, overWorkspaceId: targetWorkspaceId });
         return;
@@ -2058,6 +2059,9 @@ export function App() {
         setSearch("");
         selectWorkspace(targetWorkspaceId);
         pendingNodeRevealRef.current = { workspaceId: targetWorkspaceId, nodeId: persistedIds[0] };
+      }
+      if (getSystemWorkspace(targetWorkspaceId) && !workspaces.some(workspace => workspace.id === targetWorkspaceId)) {
+        await loadWorkspaces()
       }
     } finally {
       setIsMovingToWorkspace(false);
@@ -2428,11 +2432,16 @@ export function App() {
               return (
                 <React.Fragment key={workspace.id}>
                   <button
-                    className={active ? "systemWorkspaceItem active" : "systemWorkspaceItem"}
+                    className={[
+                      "systemWorkspaceItem",
+                      active && "active",
+                      dragState?.overWorkspaceId === workspace.id && "outlineDropTarget"
+                    ].filter(Boolean).join(" ")}
                     type="button"
                     title={workspace.name}
                     aria-label={workspace.name}
                     aria-current={active ? "page" : undefined}
+                    data-system-workspace-drop-id={workspace.id}
                     onClick={() => openSystemWorkspace(workspace).catch(toError(setError))}
                   >
                     <span className="workspaceIcon" aria-hidden="true"><Icon size={15} strokeWidth={2.2} /></span>

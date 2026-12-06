@@ -810,7 +810,7 @@ export class OutlinerService {
     }
 
     const sourceWorkspace = this.getWorkspace(sourceWorkspaceId);
-    const targetWorkspace = this.getWorkspace(targetWorkspaceId);
+    const systemWorkspace = getSystemWorkspace(targetWorkspaceId)
     const movingIds = movingNodes.map(node => node.id);
     const placeholders = movingIds.map(() => "?").join(", ");
     const subtreeRows = this.db
@@ -830,6 +830,9 @@ export class OutlinerService {
     const now = timestamp();
 
     this.transaction(() => {
+      const targetWorkspace = systemWorkspace
+        ? this.ensureSystemWorkspace(systemWorkspace)
+        : this.getWorkspace(targetWorkspaceId)
       this.db.prepare("DELETE FROM outline_history WHERE workspace_id IN (?, ?)").run(sourceWorkspace.id, targetWorkspace.id);
       this.migrateNodeMetadata(subtreeIds, sourceWorkspace, targetWorkspace, now);
 

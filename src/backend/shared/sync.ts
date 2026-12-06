@@ -180,6 +180,12 @@ export function mergeChanges(current: Snapshot, incoming: readonly Change[], ack
     if (equal(remote, change.after)) continue; // Acknowledgement lost: already applied.
     if (remote && change.after) {
       if (change.table === "field_values" && !change.before && remote.value === change.after.value) continue;
+      // First use can create the same system workspace on two devices and a move can update its timestamp.
+      if (change.table === "workspaces" && !change.before && getSystemWorkspace(remote.id)
+        && equal(remote, { ...change.after, updated_at: remote.updated_at })) {
+        if (compareText(change.after.updated_at, remote.updated_at) > 0) rows.set(change.key, { ...change.after })
+        continue
+      }
       if (change.table === "nodes") {
         const parent = activeParent(change.after), beforeParent = activeParent(change.before);
         const replayed = parent === undefined ? undefined : replayedInsertions.get(parent);

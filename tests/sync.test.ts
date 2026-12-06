@@ -166,6 +166,25 @@ describe("offline sync", () => {
     } finally { replica.close(); db.close(); }
   });
 
+  it("syncs an offline move into an unopened system list that another device created", () => {
+    const { db, service, node, sync } = fixture()
+    const replica = openDatabase(":memory:")
+    try {
+      const base = snapshot(db)
+      replaceSnapshot(replica, base)
+      const local = new OutlinerService(replica)
+      const remoteList = service.ensureTodayWorkspace()
+      const remoteTask = service.createNode({ parentId: remoteList.rootNodeId, title: "Remote task" })
+      local.moveNodesToWorkspace([node.id], remoteList.id)
+
+      const changes = changesBetween(base, snapshot(replica))
+      const merged = sync.push({ changes })
+      expect(service.listWorkspaces().filter(workspace => workspace.id === remoteList.id)).toHaveLength(1)
+      expect(service.listChildren(remoteList.rootNodeId).map(child => child.id).sort()).toEqual([node.id, remoteTask.id].sort())
+      expect(sync.push({ changes }).revision).toBe(merged.revision)
+    } finally { replica.close(); db.close() }
+  })
+
   it("syncs independent conversions of the same legacy folder and retains an offline edit", () => {
     const { db, service, sync } = fixture();
     const replica = openDatabase(":memory:");
