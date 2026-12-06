@@ -2298,6 +2298,7 @@ export function App() {
           </button>
           {!sidebarCompact && (
             <input
+              className="workspaceItemTitle"
               value={workspace.name}
               onChange={event => updateWorkspaceDraft(workspace.id, event.target.value)}
               onBlur={event => updateWorkspaceName(workspace, event.target.value).catch(toError(setError))}
@@ -2423,17 +2424,21 @@ export function App() {
             onClick={() => setSystemSectionCollapsed(collapsed => !collapsed)}
           >
             {!sidebarCompact && <span>System</span>}
-            {systemSectionCollapsed ? <ChevronRight size={14} aria-hidden="true" /> : <ChevronDown size={14} aria-hidden="true" />}
+            <span className="workspaceLabelAction" aria-hidden="true">
+              {systemSectionCollapsed ? <ChevronRight size={14} /> : <ChevronDown size={14} />}
+            </span>
           </button>
-          <div id="sidebar-system-workspaces" hidden={systemSectionCollapsed}>
+          <div id="sidebar-system-workspaces" className="sidebarWorkspaceList" hidden={systemSectionCollapsed}>
             {systemWorkspaces.map(workspace => {
               const Icon = systemWorkspaceIcons[workspace.key]
               const active = workspace.id === workspaceId
+              const children = workspacesByParent.get(workspace.id) ?? []
               return (
                 <React.Fragment key={workspace.id}>
                   <button
                     className={[
                       "systemWorkspaceItem",
+                      children.length > 0 && "hasChildren",
                       active && "active",
                       dragState?.overWorkspaceId === workspace.id && "outlineDropTarget"
                     ].filter(Boolean).join(" ")}
@@ -2445,9 +2450,9 @@ export function App() {
                     onClick={() => openSystemWorkspace(workspace).catch(toError(setError))}
                   >
                     <span className="workspaceIcon" aria-hidden="true"><Icon size={15} strokeWidth={2.2} /></span>
-                    {!sidebarCompact && <span className="systemWorkspaceLabel">{workspace.name}</span>}
+                    {!sidebarCompact && <span className="workspaceItemTitle">{workspace.name}</span>}
                   </button>
-                  {(workspacesByParent.get(workspace.id) ?? []).map(child => renderWorkspaceItem(child, 1))}
+                  {children.map(child => renderWorkspaceItem(child, 1))}
                 </React.Fragment>
               )
             })}
@@ -2468,7 +2473,8 @@ export function App() {
                   onClick={() => selectWorkspace(id)}
                 >
                   <span className="workspaceIcon" aria-hidden="true"><Icon size={15} strokeWidth={2.2} /></span>
-                  {!sidebarCompact && <span className="systemWorkspaceLabel">{name}{!!count && <small>{count}</small>}</span>}
+                  {!sidebarCompact && <span className="workspaceItemTitle">{name}</span>}
+                  {!sidebarCompact && !!count && <small className="systemWorkspaceCount">{count}</small>}
                 </button>
               )
             })}
@@ -2476,13 +2482,13 @@ export function App() {
           {!sidebarCompact && (
             <div className="sidebarLabel workspaceLabel">
               <span>Workspaces</span>
-              <button type="button" title="New Workspace" aria-label="New Workspace" onClick={() => createWorkspace(null).catch(toError(setError))}>
+              <button className="workspaceLabelAction" type="button" title="New Workspace" aria-label="New Workspace" onClick={() => createWorkspace(null).catch(toError(setError))}>
                 <Plus size={14} />
               </button>
             </div>
           )}
           <div
-            className={workspaceDragTarget && !workspaceDragTarget.overWorkspaceId ? "workspaceRootDrop active" : "workspaceRootDrop"}
+            className={`sidebarWorkspaceList workspaceRootDrop${workspaceDragTarget && !workspaceDragTarget.overWorkspaceId ? " active" : ""}`}
             data-workspace-root-drop
           >
             {(workspacesByParent.get(null) ?? []).map(workspace => renderWorkspaceItem(workspace))}

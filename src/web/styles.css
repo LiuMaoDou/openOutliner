@@ -335,7 +335,7 @@ select:focus-visible {
   width: 100%;
 }
 
-.appShell.sidebarCollapsed .workspaceItem {
+.appShell.sidebarCollapsed :is(.workspaceItem, .systemWorkspaceItem) {
   grid-template-columns: 1fr;
   grid-template-areas: "icon";
   padding: 0;
@@ -458,7 +458,6 @@ body.isResizingPanel .appShell {
 
 .commandButton,
 .sidebarCollapsedAdd,
-.workspaceItem,
 .toolbar button,
 .dragHandle,
 .iconButton,
@@ -625,61 +624,6 @@ body.isResizingPanel .appShell {
   display: none;
 }
 
-.systemWorkspaceItem {
-  display: grid;
-  grid-template-columns: 24px minmax(0, 1fr);
-  align-items: center;
-  gap: 6px;
-  width: 100%;
-  min-height: 34px;
-  margin-bottom: 7px;
-  padding: 3px 8px;
-  color: var(--soft-foreground);
-  text-align: left;
-  background: color-mix(in srgb, var(--sidebar-accent) 54%, transparent);
-  border: 1px solid transparent;
-  border-radius: var(--radius);
-}
-
-.systemWorkspaceItem + .systemWorkspaceItem {
-  margin-top: -4px;
-}
-
-.systemWorkspaceItem:hover {
-  color: var(--foreground);
-}
-
-.systemWorkspaceItem.active {
-  color: var(--foreground);
-  background: var(--background);
-  border-color: var(--selected-border);
-  box-shadow: var(--shadow-sm);
-}
-
-.systemWorkspaceLabel {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  min-width: 0;
-  font-size: 0.87rem;
-  font-weight: 650;
-}
-
-.systemWorkspaceLabel small {
-  color: var(--muted-foreground);
-  font-size: 0.68rem;
-  font-weight: 650;
-  letter-spacing: 0.04em;
-  text-transform: uppercase;
-}
-
-.appShell.sidebarCollapsed .systemWorkspaceItem {
-  grid-template-columns: 1fr;
-  justify-items: center;
-  padding: 3px 0;
-}
-
 .sidebarLabel {
   height: 28px;
   padding: 8px 8px 4px;
@@ -702,52 +646,72 @@ body.isResizingPanel .appShell {
   text-align: left;
 }
 
-.systemSectionToggle:hover {
-  color: var(--foreground);
-}
-
 .appShell.sidebarCollapsed .systemSectionToggle {
   justify-content: center;
   padding: 0;
 }
 
-.workspaceLabel button {
+.workspaceLabelAction {
   display: inline-flex;
   align-items: center;
   justify-content: center;
   width: 22px;
   height: 22px;
   padding: 0;
-  color: var(--muted-foreground);
+  color: inherit;
   background: transparent;
-  border: 1px solid transparent;
+  border: 0;
   border-radius: 6px;
 }
 
-.workspaceLabel button:hover {
+.workspaceLabelAction:hover,
+.systemSectionToggle:hover .workspaceLabelAction {
   color: var(--foreground);
 }
 
-.workspaceItem {
+.sidebarWorkspaceList:not([hidden]) {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+
+.workspaceItem,
+.systemWorkspaceItem {
   display: grid;
-  grid-template-columns: 24px minmax(0, 1fr) 22px 28px;
-  grid-template-areas: "icon title add delete";
   align-items: center;
   gap: 6px;
-  justify-content: flex-start;
   width: 100%;
   min-height: 28px;
   padding: 0 4px 0 calc(8px + var(--workspace-depth, 0) * 16px);
   color: var(--soft-foreground);
   text-align: left;
   background: transparent;
+  border: 1px solid transparent;
+  border-radius: var(--radius);
+}
+
+.workspaceItem {
+  grid-template-columns: 24px minmax(0, 1fr) 22px 28px;
+  grid-template-areas: "icon title add delete";
   position: relative;
 }
 
-.workspaceItem > .workspaceIcon { grid-area: icon; }
-.workspaceItem > input { grid-area: title; }
+.systemWorkspaceItem {
+  grid-template-columns: 24px minmax(0, 1fr) 28px;
+  grid-template-areas: "icon title count";
+}
+
+.workspaceGroup .workspaceIcon { grid-area: icon; }
 .workspaceItem > .workspaceAddChildButton { grid-area: add; }
 .workspaceItem > .workspaceDeleteButton { grid-area: delete; }
+
+.systemWorkspaceCount {
+  grid-area: count;
+  justify-self: center;
+  color: var(--muted-foreground);
+  font-size: 0.68rem;
+  font-weight: 650;
+}
 
 .workspaceItem::before {
   position: absolute;
@@ -775,31 +739,38 @@ body.isResizingPanel .appShell {
   box-shadow: inset 0 0 0 1px var(--selected-border);
 }
 
-.workspaceItem input {
+.workspaceItemTitle {
+  grid-area: title;
   width: 100%;
   min-width: 0;
   height: 24px;
-  padding: 0;
   font-size: 0.87rem;
   font-weight: 400;
+  line-height: 24px;
   color: inherit;
-  background: transparent;
-  border: 0;
-  outline: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
-.workspaceItem input:focus-visible {
+input.workspaceItemTitle {
+  padding: 0;
+  background: transparent;
+  border: 0;
+  outline: 0;
+}
+
+input.workspaceItemTitle:focus-visible {
   box-shadow: none;
 }
 
-.workspaceItem:hover {
+.workspaceItem:hover,
+.systemWorkspaceItem:hover {
   color: var(--accent-foreground);
 }
 
-.workspaceItem.active {
+.workspaceItem.active,
+.systemWorkspaceItem.active {
   color: var(--foreground);
   background: var(--background);
   border-color: var(--border);
@@ -807,7 +778,7 @@ body.isResizingPanel .appShell {
 }
 
 /* Parent workspaces are bold regardless of which workspace is active. */
-.workspaceItem.hasChildren > input {
+.hasChildren > .workspaceItemTitle {
   font-weight: 750;
 }
 
@@ -842,9 +813,6 @@ body.isResizingPanel .appShell {
 }
 
 .workspaceRootDrop {
-  display: flex;
-  flex-direction: column;
-  gap: 1px;
   min-height: 4px;
   border-radius: var(--radius);
 }
