@@ -1,6 +1,7 @@
 import { exportMarkdown, importMarkdown } from "../importExport/markdown.js";
 import { exportOpml, importOpml } from "../importExport/opml.js";
 import { NotFoundError, OutlinerService, ValidationError } from "../services/outliner.js";
+import { systemWorkspaces } from "./systemWorkspaces.js"
 import { InvalidWorkspacePatch, patchWorkspace } from "./workspacePatch.js";
 
 // The same routes run against native SQLite and the browser database.
@@ -19,7 +20,10 @@ export function dispatch(service: OutlinerService, method: string, address: stri
     return service.mergeWorkspaceFolders();
   }
 
-  if (method === "POST" && path === "/api/system/today") return service.ensureTodayWorkspace();
+  if (method === "POST" && path.startsWith("/api/system/")) {
+    const workspace = systemWorkspaces.find(workspace => path === `/api/system/${workspace.key}`)
+    if (workspace) return service.ensureSystemWorkspace(workspace)
+  }
 
   if (method === "GET" && path === "/api/due-reminders") {
     return service.listDueReminderNodes(url.searchParams.get("cutoff") ?? "");

@@ -147,7 +147,7 @@ describe("offline sync", () => {
     } finally { replica.close(); reverse.close(); db.close(); }
   });
 
-  it("merges Today lists independently created offline without duplicating the list or losing tasks", () => {
+  it.each(["today", "inbox", "week"])("merges %s lists independently created offline without duplicating the list or losing tasks", key => {
     const { db, service, sync } = fixture();
     const replica = openDatabase(":memory:");
     try {
@@ -155,13 +155,13 @@ describe("offline sync", () => {
       replaceSnapshot(replica, base);
       const local = new OutlinerService(replica);
       local.createWorkspace("Local workspace");
-      const localToday = local.ensureTodayWorkspace();
-      const localTask = local.createNode({ parentId: localToday.rootNodeId, title: "Local task" });
-      const remoteToday = service.ensureTodayWorkspace();
-      const remoteTask = service.createNode({ parentId: remoteToday.rootNodeId, title: "Remote task" });
+      const localList = dispatch(local, "POST", `/api/system/${key}`)
+      const localTask = local.createNode({ parentId: localList.rootNodeId, title: "Local task" });
+      const remoteList = dispatch(service, "POST", `/api/system/${key}`)
+      const remoteTask = service.createNode({ parentId: remoteList.rootNodeId, title: "Remote task" });
       sync.push({ changes: changesBetween(base, snapshot(replica)) });
-      expect(service.listWorkspaces().filter(workspace => workspace.id === localToday.id)).toHaveLength(1);
-      expect(service.getTree(remoteToday.rootNodeId).children.map(node => node.id).sort()).toEqual([localTask.id, remoteTask.id].sort());
+      expect(service.listWorkspaces().filter(workspace => workspace.id === localList.id)).toHaveLength(1);
+      expect(service.getTree(remoteList.rootNodeId).children.map(node => node.id).sort()).toEqual([localTask.id, remoteTask.id].sort());
       expect(service.getNode(localTask.id).dueDate).toBeNull();
     } finally { replica.close(); db.close(); }
   });

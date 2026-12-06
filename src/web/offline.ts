@@ -10,7 +10,7 @@ import { CreationJournal, parseCreationBackup, replayCreation, type CreationInte
 import { dispatch } from "../backend/shared/dispatch.js";
 import { changesBetween, mergeChanges, replaceSnapshot, applySnapshotChanges, snapshot, type Snapshot } from "../backend/shared/sync.js";
 import { DraftJournal, draftPatch, parseDraftBackup, type DraftField, type EditorDraft } from "./editorDrafts";
-import { backupBeforeSync, incomingRemovalConflicts, removesToday, type SnapshotBackup } from "../backend/shared/syncSafety.js";
+import { backupBeforeSync, incomingRemovalConflicts, removedSystemWorkspaceNames, type SnapshotBackup } from "../backend/shared/syncSafety.js"
 
 interface Conflict { current: Snapshot; conflicts: string[] }
 interface Saved { bytes: Uint8Array; base: Snapshot; revision: string; conflict?: Conflict; backups: SnapshotBackup[]; schemaVersion?: number }
@@ -576,7 +576,10 @@ export async function restoreRecovery(file: File, confirmRestore: (summary: stri
     const { db, sql } = await openLocal(state.bytes);
     try {
       const previous = exportNativeArchive(sql), archive = parseNativeArchive(sql, recovery), incoming = archive.local;
-      if (removesToday(previous.local, incoming)) throw new Error("此备份缺少系统 Today 工作区。为避免清除现有 Today，请选择包含 Today 的完整恢复备份。");
+      const removedSystemWorkspaces = removedSystemWorkspaceNames(previous.local, incoming)
+      if (removedSystemWorkspaces.length) {
+        throw new Error(`此备份缺少系统工作区（${removedSystemWorkspaces.join("、")}）。请选择包含这些工作区的完整恢复备份。`)
+      }
       const activeCount = (data: Snapshot) => data.nodes.filter(row => row.parent_id !== null && row.deleted_at === null).length;
       const summary = `全量恢复将替换本机全部工作区（${previous.local.workspaces.length} → ${incoming.workspaces.length}）、有效大纲（${activeCount(previous.local)} → ${activeCount(incoming)}）。\n恢复后可能将修改或删除同步到其他设备。当前数据会保留在历史备份中。确认继续？`;
       if (!confirmRestore(summary)) return false;

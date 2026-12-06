@@ -1,6 +1,6 @@
 import type { SqlDatabase, SqlValue } from "../shared/sql.js";
 import { replaceSnapshot, snapshot, type Row, type Snapshot } from "../shared/sync.js";
-import { removesToday } from "../shared/syncSafety.js";
+import { removedSystemWorkspaceNames } from "../shared/syncSafety.js"
 import { upgradeSnapshot } from "../shared/storedState.js";
 
 export const NATIVE_ARCHIVE_FORMAT = "openoutliner-recovery-v1";
@@ -70,7 +70,10 @@ export function parseNativeArchive(db: SqlDatabase, input: unknown): NativeArchi
 
 export function restoreNativeArchive(db: SqlDatabase, input: unknown): NativeArchive {
   const archive = parseNativeArchive(db, input);
-  if (removesToday(snapshot(db), archive.local)) throw new Error("Archive omits the existing system Today workspace");
+  const removedSystemWorkspaces = removedSystemWorkspaceNames(snapshot(db), archive.local)
+  if (removedSystemWorkspaces.length) {
+    throw new Error(`Archive omits existing system workspaces: ${removedSystemWorkspaces.join(", ")}`)
+  }
   db.exec("SAVEPOINT native_restore;");
   try {
     replaceSnapshot(db, archive.local);

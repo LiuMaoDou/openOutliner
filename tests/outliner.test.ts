@@ -1,5 +1,4 @@
 import { dispatch } from "../src/backend/shared/dispatch.js";
-import { TODAY_WORKSPACE_ID } from "../src/backend/shared/systemWorkspaces.js";
 import { formatOutlineTitle } from "../src/backend/shared/outlineTitle.js";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -105,46 +104,49 @@ describe("OutlinerService", () => {
     expect(service.getNode(node.id).knowledge).toBe(answer)
   })
 
-  it("keeps Today as a persistent independent list with undated items by default", () => {
-    const other = service.createWorkspace("Today");
+  it.each(["Inbox", "Today", "Week", "Month", "Year", "Life"])("keeps %s as a persistent independent list with undated items by default", name => {
+    const key = name.toLowerCase()
+    const path = `/api/system/${key}`
+    const id = `system:${key}`
+    const other = service.createWorkspace(name);
     const unrelated = service.createNode({ parentId: other.rootNodeId, title: "Other list item" });
-    const today = dispatch(service, "POST", "/api/system/today");
-    expect(today).toMatchObject({ id: TODAY_WORKSPACE_ID, name: "Today", folderId: null, parentWorkspaceId: null });
-    const task = dispatch(service, "POST", "/api/nodes", { parentId: today.rootNodeId, title: "Plan the day" });
+    const list = dispatch(service, "POST", path)
+    expect(list).toMatchObject({ id, name, rootNodeId: `${id}:root`, folderId: null, parentWorkspaceId: null, position: -1 })
+    const task = dispatch(service, "POST", "/api/nodes", { parentId: list.rootNodeId, title: "Plan the day" });
     expect(task.dueDate).toBeNull();
     expect(dispatch(service, "GET", "/api/calendar")).toEqual([]);
-    expect(service.getTree(today.rootNodeId).children.map(node => node.id)).toEqual([task.id]);
+    expect(service.getTree(list.rootNodeId).children.map(node => node.id)).toEqual([task.id]);
     expect(service.getTree(other.rootNodeId).children.map(node => node.id)).toEqual([unrelated.id]);
     service.updateNode(task.id, { dueDate: "2026-11-14" });
     expect(service.listScheduledNodes().map(node => node.id)).toEqual([task.id]);
     service.updateNode(task.id, { dueDate: null });
     service.deleteNode(task.id);
-    expect(service.getTree(today.rootNodeId).children).toEqual([]);
-    service.undoOutline(today.id);
+    expect(service.getTree(list.rootNodeId).children).toEqual([]);
+    service.undoOutline(list.id);
     db.close();
     db = openDatabase(join(tempDir, "test.sqlite"));
     service = new OutlinerService(db);
-    expect(dispatch(service, "POST", "/api/system/today")).toEqual(today);
-    expect(service.listWorkspaces().filter(workspace => workspace.id === TODAY_WORKSPACE_ID)).toHaveLength(1);
-    expect(service.getTree(today.rootNodeId).children).toMatchObject([{ id: task.id, title: "Plan the day", dueDate: null }]);
+    expect(dispatch(service, "POST", path)).toEqual(list)
+    expect(service.listWorkspaces().filter(workspace => workspace.id === id)).toHaveLength(1)
+    expect(service.getTree(list.rootNodeId).children).toMatchObject([{ id: task.id, title: "Plan the day", dueDate: null }]);
     service.updateNode(task.id, { done: true });
     expect(service.getNode(task.id).done).toBe(true);
     service.deleteNode(task.id);
     expect(service.listRecycleBin().map(entry => entry.node.id)).toContain(task.id);
   });
 
-  it("protects the built-in Today list while allowing its tasks and child workspaces to be edited", () => {
-    const today = service.ensureTodayWorkspace();
+  it.each(["inbox", "today", "week", "month", "year", "life"])("protects the built-in %s list while allowing its tasks and child workspaces to be edited", key => {
+    const list = dispatch(service, "POST", `/api/system/${key}`)
     const folder = service.createWorkspaceFolder("Projects");
-    expect(() => dispatch(service, "PATCH", `/api/workspaces/${today.id}`, { name: "Renamed" })).toThrow("built-in list");
-    expect(() => dispatch(service, "PATCH", `/api/workspaces/${today.id}`, { folderId: folder.id, position: 0 })).toThrow("built-in list");
-    expect(() => dispatch(service, "DELETE", `/api/workspaces/${today.id}`)).toThrow("built-in list");
-    const task = service.createNode({ parentId: today.rootNodeId, title: "Project" });
+    expect(() => dispatch(service, "PATCH", `/api/workspaces/${list.id}`, { name: "Renamed" })).toThrow("built-in list");
+    expect(() => dispatch(service, "PATCH", `/api/workspaces/${list.id}`, { folderId: folder.id, position: 0 })).toThrow("built-in list");
+    expect(() => dispatch(service, "DELETE", `/api/workspaces/${list.id}`)).toThrow("built-in list");
+    const task = service.createNode({ parentId: list.rootNodeId, title: "Project" });
     const child = service.convertNodeToWorkspace(task.id);
-    expect(child.parentWorkspaceId).toBe(today.id);
+    expect(child.parentWorkspaceId).toBe(list.id);
     service.deleteWorkspace(child.id);
     service.deleteWorkspaceFolder(folder.id);
-    expect(service.ensureTodayWorkspace().id).toBe(today.id);
+    expect(service.getWorkspace(list.id)).toMatchObject({ id: list.id, name: list.name, rootNodeId: list.rootNodeId })
   });
 
   it("lists calendar items across workspaces and all dates, including collapsed children and completed nodes", () => {
@@ -833,8 +835,9 @@ describe("OutlinerService", () => {
     expect(service.getWorkspace(beta.id).position).toBe(2);
   });
 
-  it("uses sibling order when a legacy position has gaps and keeps Today pinned", () => {
+  it("uses sibling order when a legacy position has gaps and keeps system lists pinned", () => {
     const today = service.ensureTodayWorkspace();
+    const week = dispatch(service, "POST", "/api/system/week")
     const first = service.createWorkspace("First");
     const second = service.createWorkspace("Second");
     const third = service.createWorkspace("Third");
@@ -843,7 +846,7 @@ describe("OutlinerService", () => {
     service.moveWorkspace(first.id, null, 2);
 
     expect(service.listWorkspaces().map(workspace => [workspace.id, workspace.position]))
-      .toEqual([[today.id, -1], [second.id, 0], [third.id, 1], [first.id, 2]]);
+      .toEqual([[today.id, -1], [week.id, -1], [second.id, 0], [third.id, 1], [first.id, 2]]);
   });
 
   it("moves workspaces inside folders and across folder boundaries", () => {

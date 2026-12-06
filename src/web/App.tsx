@@ -1,6 +1,7 @@
 import { registerUpdateBarrier } from "./appUpdates";
 import { version as appVersion } from "../../package.json";
-import { Check, CircleHelp, CircleCheck, CalendarDays, ChevronLeft, ChevronRight, FolderTree, Languages,
+import { Check, CircleHelp, CircleCheck, Calendar as CalendarIcon, CalendarDays, CalendarFold, CalendarRange,
+  ChevronDown, ChevronLeft, ChevronRight, FolderTree, Inbox, Infinity as InfinityIcon, Languages,
   EyeOff, Monitor, Moon, PanelLeft, PanelRight, Plus, Search, Sun, Tags as TagsIcon, Trash2, Undo2, X } from "lucide-react";
 import { WorkspaceTreeIcon } from "./workspaceIcons";
 import { useVirtualizer } from "@tanstack/react-virtual";
@@ -38,7 +39,7 @@ import { rollbackTreeMutation } from "./optimisticRollback";
 import { clearTitleNativeSelection, shouldCopyNodes } from "./selectionOwnership";
 import { getDueReminderCutoff, getDueReminderNodes } from "./dueTasks";
 import { Calendar } from "./Calendar";
-import { TODAY_WORKSPACE_ID } from "../backend/shared/systemWorkspaces";
+import { getSystemWorkspace, systemWorkspaces, TODAY_WORKSPACE_ID, type SystemWorkspace } from "../backend/shared/systemWorkspaces"
 import { canAddOutlineDivider, formatOutlineTitle, outlineTitleLabel, splitOutlineLines, splitOutlineTitle } from "../backend/shared/outlineTitle";
 import { SyncPanel } from "./SyncPanel";
 import { activatePrivacyScreen } from "./PrivacyScreen";
@@ -191,6 +192,7 @@ const MIN_INSPECTOR_WIDTH = 220;
 const MAX_INSPECTOR_WIDTH = 480;
 const PANEL_RESIZE_STEP = 16;
 const SIDEBAR_COLLAPSED_STORAGE_KEY = "openoutliner.sidebar-collapsed:v1";
+const SYSTEM_SECTION_COLLAPSED_STORAGE_KEY = "openoutliner.system-section-collapsed:v1"
 const COLLAPSED_WORKSPACE_FOLDERS_STORAGE_KEY = "openoutliner.collapsed-workspace-folders:v1";
 const COLLAPSED_WORKSPACES_STORAGE_KEY = "openoutliner.collapsed-workspaces:v1";
 const COLLAPSED_KNOWLEDGE_STORAGE_KEY = "openoutliner.collapsed-knowledge:v1"
@@ -200,6 +202,9 @@ const INSPECTOR_WIDTH_STORAGE_KEY = "openoutliner.inspector-width";
 export const SYSTEM_CALENDAR_WORKSPACE_ID = "system:calendar";
 export const SYSTEM_TAGS_WORKSPACE_ID = "system:tags";
 export const SYSTEM_RECYCLE_BIN_WORKSPACE_ID = "system:recycle-bin";
+const systemWorkspaceIcons = {
+  inbox: Inbox, today: Sun, week: CalendarRange, month: CalendarIcon, year: CalendarFold, life: InfinityIcon
+}
 const EMPTY_OUTLINE_HISTORY: OutlineHistoryState = {
   canUndo: false,
   canRedo: false,
@@ -231,6 +236,10 @@ export function App() {
   const [sidebarCollapsed, setSidebarCollapsed] = useState(() =>
     readStoredBoolean(SIDEBAR_COLLAPSED_STORAGE_KEY, false)
   );
+  const [systemSectionCollapsed, setSystemSectionCollapsed] = useState(() =>
+    readStoredBoolean(SYSTEM_SECTION_COLLAPSED_STORAGE_KEY, false)
+  )
+  const pendingSystemWorkspaceRef = useRef<string | null>(null)
   const [mobileSidebarOpen, setMobileSidebarOpen] = useState(false);
   const sidebarCompact = sidebarCollapsed && !mobileSidebarOpen;
   const sidebarSearchRef = useRef<HTMLInputElement | null>(null);
@@ -342,6 +351,10 @@ export function App() {
   useEffect(() => {
     storeIdSet(COLLAPSED_SYSTEM_TAGS_STORAGE_KEY, collapsedSystemTags);
   }, [collapsedSystemTags]);
+
+  useEffect(() => {
+    storeBoolean(SYSTEM_SECTION_COLLAPSED_STORAGE_KEY, systemSectionCollapsed)
+  }, [systemSectionCollapsed])
 
   useEffect(() => {
     storePanelWidth(SIDEBAR_WIDTH_STORAGE_KEY, sidebarWidth);
@@ -461,7 +474,8 @@ export function App() {
       || currentId === SYSTEM_RECYCLE_BIN_WORKSPACE_ID
       || next.some(workspace => workspace.id === currentId)
       ? currentId
-      : (next.find(workspace => workspace.id !== TODAY_WORKSPACE_ID) ?? next[0])?.id || "";
+      : (next.find(workspace => !getSystemWorkspace(workspace.id))
+        ?? next.find(workspace => workspace.id === TODAY_WORKSPACE_ID) ?? next[0])?.id || "";
     workspaceIdRef.current = nextId;
     setWorkspaces(next);
     setWorkspaceId(nextId);
@@ -721,7 +735,8 @@ export function App() {
 
   const selectedNode = selectedId && flatState ? getNode(flatState, selectedId) : undefined;
   const selectedWorkspace = workspaces.find(workspace => workspace.id === workspaceId);
-  const isTodayWorkspace = workspaceId === TODAY_WORKSPACE_ID;
+  const systemWorkspace = getSystemWorkspace(workspaceId)
+  const SystemWorkspaceIcon = systemWorkspace && systemWorkspaceIcons[systemWorkspace.key]
   const isCalendarWorkspace = workspaceId === SYSTEM_CALENDAR_WORKSPACE_ID;
   const isSystemTagsWorkspace = workspaceId === SYSTEM_TAGS_WORKSPACE_ID;
   const isRecycleBinWorkspace = workspaceId === SYSTEM_RECYCLE_BIN_WORKSPACE_ID;
@@ -771,7 +786,7 @@ export function App() {
   const workspacesByParent = useMemo(() => {
     const map = new Map<string | null, Workspace[]>();
     for (const workspace of workspaces) {
-      if (workspace.id === TODAY_WORKSPACE_ID) continue;
+      if (getSystemWorkspace(workspace.id)) continue;
       const children = map.get(workspace.parentWorkspaceId) ?? [];
       children.push(workspace);
       map.set(workspace.parentWorkspaceId, children);
@@ -1824,6 +1839,7 @@ export function App() {
   };
 
   const selectWorkspace = useCallback((id: string) => {
+    pendingSystemWorkspaceRef.current = null
     setMobileSidebarOpen(false);
     if (id === workspaceIdRef.current) return;
     setSearch("");
@@ -1842,6 +1858,17 @@ export function App() {
     setActiveTagFilter("");
     setTagResults([]);
   }, [setSingleSelectedId]);
+
+  const openSystemWorkspace = async (workspace: SystemWorkspace) => {
+    if (workspaces.some(item => item.id === workspace.id)) {
+      selectWorkspace(workspace.id)
+      return
+    }
+    pendingSystemWorkspaceRef.current = workspace.id
+    const saved = await apiPost<Workspace>(`/api/system/${workspace.key}`, {})
+    setWorkspaces(current => current.some(item => item.id === saved.id) ? current : [...current, saved])
+    if (pendingSystemWorkspaceRef.current === workspace.id) selectWorkspace(workspace.id)
+  }
 
   const openOverdueNode = (node: OutlineNode) => {
     const nodeId = node.id;
@@ -2383,67 +2410,60 @@ export function App() {
 
         <div className="workspaceGroup">
           <button
-            className={isTodayWorkspace ? "systemWorkspaceItem active" : "systemWorkspaceItem"}
+            className="sidebarLabel workspaceLabel systemSectionToggle"
             type="button"
-            title="Today"
-            aria-label="Today"
-            onClick={() => {
-              if (workspaces.some(workspace => workspace.id === TODAY_WORKSPACE_ID)) {
-                selectWorkspace(TODAY_WORKSPACE_ID);
-              } else {
-                void apiPost<Workspace>("/api/system/today", {}).then(async () => {
-                  await loadWorkspaces();
-                  selectWorkspace(TODAY_WORKSPACE_ID);
-                }).catch(toError(setError));
-              }
-            }}
+            title="System"
+            aria-label="System"
+            aria-controls="sidebar-system-workspaces"
+            aria-expanded={!systemSectionCollapsed}
+            onClick={() => setSystemSectionCollapsed(collapsed => !collapsed)}
           >
-            <span className="workspaceIcon" aria-hidden="true"><Sun size={15} strokeWidth={2.2} /></span>
-            {!sidebarCompact && <span className="systemWorkspaceLabel"><span>Today</span><small className="systemWorkspaceBadge">System</small></span>}
+            {!sidebarCompact && <span>System</span>}
+            {systemSectionCollapsed ? <ChevronRight size={14} aria-hidden="true" /> : <ChevronDown size={14} aria-hidden="true" />}
           </button>
-          {(workspacesByParent.get(TODAY_WORKSPACE_ID) ?? []).map(workspace => renderWorkspaceItem(workspace, 1))}
-          <button
-            className={isCalendarWorkspace ? "systemWorkspaceItem active" : "systemWorkspaceItem"}
-            type="button"
-            title="Calendar"
-            aria-label="Calendar"
-            onClick={() => selectWorkspace(SYSTEM_CALENDAR_WORKSPACE_ID)}
-          >
-            <span className="workspaceIcon" aria-hidden="true"><CalendarDays size={15} strokeWidth={2.2} /></span>
-            {!sidebarCompact && <span className="systemWorkspaceLabel"><span>Calendar</span><small className="systemWorkspaceBadge">System</small></span>}
-          </button>
-          <button
-            className={isSystemTagsWorkspace ? "systemWorkspaceItem active" : "systemWorkspaceItem"}
-            type="button"
-            title={sidebarCompact ? "Tags" : "System workspace"}
-            onClick={() => selectWorkspace(SYSTEM_TAGS_WORKSPACE_ID)}
-          >
-            <span className="workspaceIcon" aria-hidden="true">
-              <TagsIcon size={15} strokeWidth={2.2} />
-            </span>
-            {!sidebarCompact && (
-              <span className="systemWorkspaceLabel">
-                <span>Tags</span>
-                <small className="systemWorkspaceBadge">System</small>
-              </span>
-            )}
-          </button>
-          <button
-            className={isRecycleBinWorkspace ? "systemWorkspaceItem active" : "systemWorkspaceItem"}
-            type="button"
-            title={sidebarCompact ? "Recycle Bin" : "Completed and deleted outlines"}
-            onClick={() => selectWorkspace(SYSTEM_RECYCLE_BIN_WORKSPACE_ID)}
-          >
-            <span className="workspaceIcon" aria-hidden="true">
-              <Trash2 size={15} strokeWidth={2.2} />
-            </span>
-            {!sidebarCompact && (
-              <span className="systemWorkspaceLabel">
-                <span>Recycle Bin</span>
-                <small className={recycleBinEntries.length ? undefined : "systemWorkspaceBadge"}>{recycleBinEntries.length || "System"}</small>
-              </span>
-            )}
-          </button>
+          <div id="sidebar-system-workspaces" hidden={systemSectionCollapsed}>
+            {systemWorkspaces.map(workspace => {
+              const Icon = systemWorkspaceIcons[workspace.key]
+              const active = workspace.id === workspaceId
+              return (
+                <React.Fragment key={workspace.id}>
+                  <button
+                    className={active ? "systemWorkspaceItem active" : "systemWorkspaceItem"}
+                    type="button"
+                    title={workspace.name}
+                    aria-label={workspace.name}
+                    aria-current={active ? "page" : undefined}
+                    onClick={() => openSystemWorkspace(workspace).catch(toError(setError))}
+                  >
+                    <span className="workspaceIcon" aria-hidden="true"><Icon size={15} strokeWidth={2.2} /></span>
+                    {!sidebarCompact && <span className="systemWorkspaceLabel">{workspace.name}</span>}
+                  </button>
+                  {(workspacesByParent.get(workspace.id) ?? []).map(child => renderWorkspaceItem(child, 1))}
+                </React.Fragment>
+              )
+            })}
+            {[
+              { id: SYSTEM_CALENDAR_WORKSPACE_ID, name: "Calendar", icon: CalendarDays },
+              { id: SYSTEM_TAGS_WORKSPACE_ID, name: "Tags", icon: TagsIcon },
+              { id: SYSTEM_RECYCLE_BIN_WORKSPACE_ID, name: "Recycle Bin", icon: Trash2, count: recycleBinEntries.length }
+            ].map(({ id, name, icon: Icon, count }) => {
+              const active = id === workspaceId
+              return (
+                <button
+                  key={id}
+                  className={active ? "systemWorkspaceItem active" : "systemWorkspaceItem"}
+                  type="button"
+                  title={name}
+                  aria-label={name}
+                  aria-current={active ? "page" : undefined}
+                  onClick={() => selectWorkspace(id)}
+                >
+                  <span className="workspaceIcon" aria-hidden="true"><Icon size={15} strokeWidth={2.2} /></span>
+                  {!sidebarCompact && <span className="systemWorkspaceLabel">{name}{!!count && <small>{count}</small>}</span>}
+                </button>
+              )
+            })}
+          </div>
           {!sidebarCompact && (
             <div className="sidebarLabel workspaceLabel">
               <span>Workspaces</span>
@@ -2685,9 +2705,9 @@ export function App() {
               setNodeSelection(filteredNodes, primaryId, filteredNodes[0]);
             }}>
             <div className="outlineHeader">
-              {isTodayWorkspace ? (
+              {systemWorkspace && SystemWorkspaceIcon ? (
                 <div className="systemWorkspaceTitle">
-                  <div><Sun size={21} strokeWidth={2.2} /><h1>Today</h1></div>
+                  <div><SystemWorkspaceIcon size={21} strokeWidth={2.2} aria-hidden="true" /><h1>{systemWorkspace.name}</h1></div>
                 </div>
               ) : isRecycleBinWorkspace ? (
                 <div className="systemWorkspaceTitle">

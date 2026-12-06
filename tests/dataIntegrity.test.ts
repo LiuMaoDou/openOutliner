@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import { openDatabase } from "../src/backend/db/database.js";
 import { OutlinerService } from "../src/backend/services/outliner.js";
 import { SyncService } from "../src/backend/services/sync.js";
+import { dispatch } from "../src/backend/shared/dispatch.js"
 import { changesBetween, mergeChanges, replaceSnapshot, snapshot, SyncConflict } from "../src/backend/shared/sync.js";
 import { AUTOMATIC_SYNC_BACKUP_LIMIT, backupBeforeSync, incomingRemovalConflicts, type SnapshotBackup } from "../src/backend/shared/syncSafety.js";
 import { computeVisibleIds, fromNestedTree } from "../src/web/flatTree.js";
@@ -68,13 +69,14 @@ describe("data integrity and recovery", () => {
     } finally { db.close(); }
   });
 
-  it("does not allow sync to remove the system Today workspace", () => {
-    const { db, today } = fixture();
+  it.each(["Today", "Inbox", "Life"])("does not allow sync to remove the system %s workspace", name => {
+    const { db, service } = fixture();
     try {
+      const list = dispatch(service, "POST", `/api/system/${name.toLowerCase()}`)
       const base = snapshot(db), invalid = structuredClone(base);
-      invalid.workspaces = invalid.workspaces.filter(row => row.id !== today.id);
-      invalid.nodes = invalid.nodes.filter(row => row.workspace_id !== today.id);
-      expect(incomingRemovalConflicts(base, invalid)).toEqual(expect.arrayContaining([expect.stringContaining("Today")]));
+      invalid.workspaces = invalid.workspaces.filter(row => row.id !== list.id);
+      invalid.nodes = invalid.nodes.filter(row => row.workspace_id !== list.id);
+      expect(incomingRemovalConflicts(base, invalid)).toEqual(expect.arrayContaining([expect.stringContaining(name)]));
       expect(() => new SyncService(db).push({ changes: changesBetween(base, invalid) })).toThrow(SyncConflict);
       expect(snapshot(db)).toEqual(base);
     } finally { db.close(); }

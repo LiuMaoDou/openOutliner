@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { z } from "zod";
-import { removesToday } from "../shared/syncSafety.js";
+import { removedSystemWorkspaceNames } from "../shared/syncSafety.js"
 import { canonicalSnapshot, RevisionWindow, type FullEnvelope } from "../shared/syncProtocol.js";
 import type { SqlDatabase } from "../shared/sql.js";
 import { MAX_SYNC_CHANGES } from "../shared/uploadLimits.js";
@@ -43,7 +43,10 @@ export class SyncService {
     try {
       const current = snapshot(this.db);
       const merged = mergeChanges(current, changes as Change[]);
-      if (removesToday(current, merged)) throw new SyncConflict(current, ["系统 Today 工作区不能通过同步删除。请保留 Today 或恢复缺失的节点。"]);
+      const removedSystemWorkspaces = removedSystemWorkspaceNames(current, merged)
+      if (removedSystemWorkspaces.length) {
+        throw new SyncConflict(current, removedSystemWorkspaces.map(name => `系统 ${name} 工作区不能通过同步删除。请保留 ${name} 或恢复缺失的节点。`))
+      }
       try { applySnapshotChanges(this.db, current, merged); }
       catch (error) { throw new SyncConflict(current, [error instanceof Error ? error.message : "数据关联冲突"]); }
       const result = this.pull();

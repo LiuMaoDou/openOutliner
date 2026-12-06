@@ -674,14 +674,6 @@ body.isResizingPanel .appShell {
   text-transform: uppercase;
 }
 
-.systemWorkspaceLabel .systemWorkspaceBadge {
-  color: color-mix(in srgb, var(--muted-foreground) 48%, var(--sidebar));
-  font-size: 0.62rem;
-  font-weight: 500;
-  letter-spacing: 0.07em;
-  text-shadow: 0 1px 0 var(--background);
-}
-
 .appShell.sidebarCollapsed .systemWorkspaceItem {
   grid-template-columns: 1fr;
   justify-items: center;
@@ -701,6 +693,22 @@ body.isResizingPanel .appShell {
   display: flex;
   align-items: center;
   justify-content: space-between;
+}
+
+.systemSectionToggle {
+  width: 100%;
+  background: transparent;
+  border: 0;
+  text-align: left;
+}
+
+.systemSectionToggle:hover {
+  color: var(--foreground);
+}
+
+.appShell.sidebarCollapsed .systemSectionToggle {
+  justify-content: center;
+  padding: 0;
 }
 
 .workspaceLabel button {

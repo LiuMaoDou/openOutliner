@@ -1,5 +1,5 @@
 import { resolveTagColor, tagColorForName } from "../shared/tagColors.js";
-import { TODAY_ROOT_NODE_ID, TODAY_WORKSPACE_ID } from "../shared/systemWorkspaces.js";
+import { getSystemWorkspace, systemWorkspaces, todayWorkspace, type SystemWorkspace } from "../shared/systemWorkspaces.js"
 import { snapshot as syncSnapshot, validateTrees } from "../shared/sync.js";
 import { canAddOutlineDivider, formatOutlineTitle, splitOutlineLines, splitOutlineTitle } from "../shared/outlineTitle.js";
 export { morandiTagColors, tagColorForName } from "../shared/tagColors.js";
@@ -25,6 +25,8 @@ import type {
 type Row = Record<string, unknown>;
 type SiblingPosition = Pick<OutlineNode, "id" | "parentId" | "position">;
 const siblingOrder = "position ASC, created_at ASC, id ASC";
+const systemWorkspaceIds = systemWorkspaces.map(workspace => workspace.id)
+const systemWorkspaceIdParameters = systemWorkspaceIds.map(() => "?").join(", ")
 
 function outlineHistoryDelta(before: OutlineNodeSnapshot[], after: OutlineNodeSnapshot[]): [OutlineHistoryDelta, OutlineHistoryDelta] {
   const beforeById = new Map(before.map(node => [node.id, node]));
@@ -203,7 +205,7 @@ export class OutlinerService {
       let position = this.nextWorkspacePosition(null, null);
       for (const folder of folders) {
         let id = folder.id;
-        while (id === TODAY_WORKSPACE_ID || workspaceExists.get(id)) id = `folder:${id}`;
+        while (getSystemWorkspace(id) || workspaceExists.get(id)) id = `folder:${id}`;
         let rootId = `folder-root:${id}`;
         while (nodeExists.get(rootId)) rootId = `folder-root:${rootId}`;
         insertWorkspace.run(id, folder.name, position++, rootId, folder.createdAt, folder.updatedAt);
@@ -263,20 +265,26 @@ export class OutlinerService {
   }
 
   ensureTodayWorkspace(): Workspace {
-    const existing = this.db.prepare("SELECT * FROM workspaces WHERE id = ?").get(TODAY_WORKSPACE_ID) as Row | undefined;
-    return existing ? rowToWorkspace(existing)
-      : this.createWorkspaceWithIds(TODAY_WORKSPACE_ID, TODAY_ROOT_NODE_ID, "Today", "sun");
+    return this.ensureSystemWorkspace(todayWorkspace)
+  }
+
+  ensureSystemWorkspace(workspace: SystemWorkspace): Workspace {
+    return this.transaction(() => {
+      const existing = this.db.prepare("SELECT * FROM workspaces WHERE id = ?").get(workspace.id) as Row | undefined
+      return existing ? rowToWorkspace(existing)
+        : this.createWorkspaceWithIds(workspace.id, workspace.rootNodeId, workspace.name, workspace.icon)
+    })
   }
 
   private createWorkspaceWithIds(workspaceId: string, rootNodeId: string, name: string, icon?: string,
     folderId?: string | null, parentWorkspaceId?: string | null): Workspace {
     // Identical built-in rows can be created offline on different devices and merged without an insertion conflict.
-    const isToday = workspaceId === TODAY_WORKSPACE_ID;
-    const now = isToday ? "1970-01-01T00:00:00.000Z" : timestamp();
+    const isSystemWorkspace = !!getSystemWorkspace(workspaceId)
+    const now = isSystemWorkspace ? "1970-01-01T00:00:00.000Z" : timestamp();
     const workspaceIcon = normalizeWorkspaceIcon(icon);
     const normalizedParentWorkspaceId = this.normalizeWorkspaceParentId(parentWorkspaceId);
     const normalizedFolderId = normalizedParentWorkspaceId ? null : this.normalizeWorkspaceFolderId(folderId);
-    const position = isToday ? -1 : this.nextWorkspacePosition(normalizedFolderId, normalizedParentWorkspaceId);
+    const position = isSystemWorkspace ? -1 : this.nextWorkspacePosition(normalizedFolderId, normalizedParentWorkspaceId);
 
     this.transaction(() => {
       this.db
@@ -455,7 +463,8 @@ export class OutlinerService {
   }
 
   updateWorkspace(id: string, input: { name?: string; folderId?: string | null; parentWorkspaceId?: string | null }): Workspace {
-    if (id === TODAY_WORKSPACE_ID) throw new ValidationError("Today is a built-in list and cannot be renamed or moved.");
+    const systemWorkspace = getSystemWorkspace(id)
+    if (systemWorkspace) throw new ValidationError(`${systemWorkspace.name} is a built-in list and cannot be renamed or moved.`)
     let workspace = this.getWorkspace(id);
     const name = input.name?.trim();
     const hasName = input.name !== undefined;
@@ -488,7 +497,8 @@ export class OutlinerService {
   }
 
   moveWorkspace(id: string, folderId: string | null, position: number, parentWorkspaceId: string | null = null): Workspace {
-    if (id === TODAY_WORKSPACE_ID) throw new ValidationError("Today is a built-in list and cannot be moved.");
+    const systemWorkspace = getSystemWorkspace(id)
+    if (systemWorkspace) throw new ValidationError(`${systemWorkspace.name} is a built-in list and cannot be moved.`)
     const workspace = this.getWorkspace(id);
     const nextParentWorkspaceId = this.normalizeWorkspaceParentId(parentWorkspaceId, id);
     const nextFolderId = nextParentWorkspaceId ? null : this.normalizeWorkspaceFolderId(folderId);
@@ -496,15 +506,15 @@ export class OutlinerService {
 
     this.transaction(() => {
       const siblings = this.db.prepare(
-        `SELECT id FROM workspaces WHERE folder_id IS ? AND parent_workspace_id IS ? AND id NOT IN (?, ?)
+        `SELECT id FROM workspaces WHERE folder_id IS ? AND parent_workspace_id IS ? AND id NOT IN (?, ${systemWorkspaceIdParameters})
          ORDER BY position ASC, created_at ASC, id ASC`
       );
       const setPosition = this.db.prepare("UPDATE workspaces SET position = ?, updated_at = ? WHERE id = ? AND position != ?");
-      const target = siblings.all(nextFolderId, nextParentWorkspaceId, id, TODAY_WORKSPACE_ID);
+      const target = siblings.all(nextFolderId, nextParentWorkspaceId, id, ...systemWorkspaceIds);
       const targetPosition = clamp(position, 0, target.length);
       target.splice(targetPosition, 0, { id });
       if (workspace.folderId !== nextFolderId || workspace.parentWorkspaceId !== nextParentWorkspaceId) {
-        siblings.all(workspace.folderId, workspace.parentWorkspaceId, id, TODAY_WORKSPACE_ID)
+        siblings.all(workspace.folderId, workspace.parentWorkspaceId, id, ...systemWorkspaceIds)
           .forEach((row, index) => setPosition.run(index, now, String(row.id), index));
         this.db.prepare("UPDATE workspaces SET folder_id = ?, parent_workspace_id = ?, updated_at = ? WHERE id = ?")
           .run(nextFolderId, nextParentWorkspaceId, now, id);
@@ -516,7 +526,8 @@ export class OutlinerService {
   }
 
   deleteWorkspace(id: string): { deleted: string } {
-    if (id === TODAY_WORKSPACE_ID) throw new ValidationError("Today is a built-in list and cannot be deleted.");
+    const systemWorkspace = getSystemWorkspace(id)
+    if (systemWorkspace) throw new ValidationError(`${systemWorkspace.name} is a built-in list and cannot be deleted.`)
     const workspace = this.getWorkspace(id);
     const now = timestamp();
     this.transaction(() => {
@@ -1906,8 +1917,8 @@ export class OutlinerService {
   private nextWorkspacePosition(folderId: string | null, parentWorkspaceId: string | null): number {
     return number(
       (this.db
-        .prepare("SELECT COALESCE(MAX(position) + 1, 0) AS next_position FROM workspaces WHERE folder_id IS ? AND parent_workspace_id IS ? AND id != ?")
-        .get(folderId, parentWorkspaceId, TODAY_WORKSPACE_ID) as Row).next_position
+        .prepare(`SELECT COALESCE(MAX(position) + 1, 0) AS next_position FROM workspaces WHERE folder_id IS ? AND parent_workspace_id IS ? AND id NOT IN (${systemWorkspaceIdParameters})`)
+        .get(folderId, parentWorkspaceId, ...systemWorkspaceIds) as Row).next_position
     );
   }
 

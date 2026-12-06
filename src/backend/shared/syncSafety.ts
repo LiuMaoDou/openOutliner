@@ -1,5 +1,5 @@
 import type { Row, Snapshot } from "./sync.js";
-import { TODAY_WORKSPACE_ID } from "./systemWorkspaces.js";
+import { systemWorkspaces } from "./systemWorkspaces.js"
 
 export interface SnapshotBackup {
   date: string;
@@ -10,9 +10,9 @@ export interface SnapshotBackup {
 
 export const AUTOMATIC_SYNC_BACKUP_LIMIT = 3;
 
-export function removesToday(before: Snapshot, after: Snapshot): boolean {
-  return before.workspaces.some(row => row.id === TODAY_WORKSPACE_ID)
-    && !after.workspaces.some(row => row.id === TODAY_WORKSPACE_ID);
+export function removedSystemWorkspaceNames(before: Snapshot, after: Snapshot): string[] {
+  return systemWorkspaces.filter(workspace => before.workspaces.some(row => row.id === workspace.id)
+    && !after.workspaces.some(row => row.id === workspace.id)).map(workspace => workspace.name)
 }
 
 /** Require review of physical loss of live records before accepting a remote
@@ -27,7 +27,7 @@ export function incomingRemovalConflicts(before: Snapshot, after: Snapshot): str
   const conflicts = [
     `云端快照缺少本机已有的 ${missingWorkspaces.length} 个工作区、${missingLiveNodes.length} 个有效节点（可能是云端回滚或永久删除）；已暂停同步并保留本机数据。`
   ];
-  if (removesToday(before, after)) conflicts.push("系统 Today 工作区在云端消失。");
+  for (const name of removedSystemWorkspaceNames(before, after)) conflicts.push(`系统 ${name} 工作区在云端消失。`)
   for (const workspace of missingWorkspaces.slice(0, 3)) conflicts.push(`工作区：${workspace.name}`);
   for (const node of missingLiveNodes.slice(0, 5)) conflicts.push(`节点：${node.title}`);
   return conflicts;

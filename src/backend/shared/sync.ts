@@ -1,5 +1,5 @@
 import type { SqlDatabase, SqlValue } from "./sql.js";
-import { TODAY_ROOT_NODE_ID, TODAY_WORKSPACE_ID } from "./systemWorkspaces.js";
+import { getSystemWorkspace } from "./systemWorkspaces.js"
 
 export const tables = ["workspace_folders", "workspaces", "nodes", "tags", "node_tags", "field_definitions", "field_values"] as const;
 export type Table = typeof tables[number];
@@ -271,9 +271,10 @@ export function validateTrees(data: Snapshot): void {
   for (const workspace of data.workspaces) {
     const root = nodes.get(workspace.root_node_id);
     if (!root || root.parent_id !== null || root.workspace_id !== workspace.id || root.deleted_at !== null) throw new Error("工作区根节点冲突");
-    if (workspace.id === TODAY_WORKSPACE_ID &&
-        (workspace.root_node_id !== TODAY_ROOT_NODE_ID || workspace.parent_workspace_id !== null || workspace.folder_id !== null || workspace.name !== "Today")) {
-      throw new Error("系统 Today 工作区结构冲突");
+    const systemWorkspace = getSystemWorkspace(workspace.id)
+    if (systemWorkspace && (workspace.root_node_id !== systemWorkspace.rootNodeId ||
+        workspace.parent_workspace_id !== null || workspace.folder_id !== null || workspace.name !== systemWorkspace.name)) {
+      throw new Error(`系统 ${systemWorkspace.name} 工作区结构冲突`)
     }
   }
   // Along with foreign-key and edge/cycle checks, this establishes reachability.
