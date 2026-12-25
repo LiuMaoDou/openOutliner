@@ -1,0 +1,40 @@
+.databaseRecovery {
+  height: 100dvh;
+  overflow: auto;
+  background: var(--muted);
+  padding: clamp(12px, 5vh, 52px) 12px;
+  font-size: 14px;
+  line-height: 1.6;
+  overflow-wrap: anywhere;
+}
+.databaseRecovery section {
+  margin: auto;
+  max-width: 510px;
+  padding: clamp(18px, 5vw, 32px);
+  border-radius: 14px;
+  background: var(--background);
+  border: 1px solid var(--border);
+}
+.databaseRecovery strong, .databaseRecovery button { display: flex; align-items: center; gap: 8px; }
+.databaseRecovery h1 { font-size: 22px; margin: 18px 0 8px; }
+.databaseRecovery h2 { font-size: 15px; margin: 20px 0 4px; }
+.databaseRecovery p { margin: 6px 0 12px; color: var(--muted-foreground); }
+.databaseRecovery [role="alert"] { color: var(--destructive); }
+.databaseRecovery fieldset { border: 0; margin: 0; padding: 0; min-width: 0; }
+.databaseRecovery input[type="password"], .databaseRecovery button {
+  width: 100%;
+  justify-content: center;
+  margin: 8px 0;
+  border-radius: var(--radius);
+  min-height: 40px;
+  height: auto;
+  padding: 8px;
+  background: var(--background);
+  border: 1px solid var(--border);
+  color: var(--foreground);
+  white-space: normal;
+}
+.databaseRecovery button:enabled:hover { background: var(--accent); }
+.databaseRecovery button.recoveryPrimary { background: var(--primary); color: var(--primary-foreground); }
+.databaseRecovery button.recoveryPrimary:enabled:hover { background: var(--primary-hover); }
+.databaseRecovery summary { margin-top: 12px; cursor: pointer; color: var(--muted-foreground); }

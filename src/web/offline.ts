@@ -2,24 +2,25 @@ import { encodeRecovery, decodeRecovery } from "./recoveryFile";
 import { saveLocalFile } from "./saveFile";
 import { DIRECT_SYNC_BYTES, MAX_STAGED_SYNC_BYTES, MAX_SYNC_CHANGES, SYNC_CHUNK_BYTES } from "../backend/shared/uploadLimits.js";
 import { exportNativeArchive, parseNativeArchive, restoreNativeArchive } from "../backend/importExport/nativeArchive.js";
-import { openLocal } from "./localDatabase";
+import { activateStore, activeKey, commitsKey, defaultStore, diagnose, openStore, readRecords, selectedStore, StorageFailure, transaction } from "./storageHealth";
+import { checkLocal, openLocal } from "./localDatabase";
 import { migrate, SCHEMA_VERSION } from "../backend/shared/schema.js";
 import { needsStoredUpgrade, upgradeStoredState } from "../backend/shared/storedState.js";
 import { OutlinerService, NotFoundError } from "../backend/services/outliner.js";
 import { CreationJournal, parseCreationBackup, replayCreation, type CreationIntent } from "./creationJournal";
 import { dispatch } from "../backend/shared/dispatch.js";
-import { changesBetween, mergeChanges, replaceSnapshot, applySnapshotChanges, snapshot, type Snapshot } from "../backend/shared/sync.js";
+import { changesBetween, mergeChanges, replaceSnapshot, applySnapshotChanges, snapshot, validateTrees, type Snapshot } from "../backend/shared/sync.js";
 import { DraftJournal, draftPatch, parseDraftBackup, type DraftField, type EditorDraft } from "./editorDrafts";
 import { backupBeforeSync, incomingRemovalConflicts, removedSystemWorkspaceNames, type SnapshotBackup } from "../backend/shared/syncSafety.js"
 
 interface Conflict { current: Snapshot; conflicts: string[] }
-interface Saved { bytes: Uint8Array; base: Snapshot; revision: string; conflict?: Conflict; backups: SnapshotBackup[]; schemaVersion?: number }
-import { decodeEnvelope, type SyncEnvelope } from "../backend/shared/syncProtocol.js";
+interface Saved { detached?: boolean; bytes: Uint8Array; base: Snapshot; revision: string; conflict?: Conflict; backups: SnapshotBackup[]; schemaVersion?: number }
+import { canonicalSnapshot, decodeEnvelope, type FullEnvelope, type SyncEnvelope } from "../backend/shared/syncProtocol.js";
 async function digestSnapshot(value: string): Promise<string> {
   const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(value));
   return Array.from(new Uint8Array(digest), byte => byte.toString(16).padStart(2, "0")).join("");
 }
-export interface SyncStatus { text: string; pending: number; needsLogin?: boolean; conflict?: string[]; error?: string; localSaveError?: string; drafts?: number; archivedDrafts?: number; pendingCreations?: number; draftConflicts?: EditorDraft[]; ready: boolean }
+export interface SyncStatus { failure?: ReturnType<typeof diagnose>; detached?: boolean; text: string; pending: number; needsLogin?: boolean; conflict?: string[]; error?: string; localSaveError?: string; drafts?: number; archivedDrafts?: number; pendingCreations?: number; draftConflicts?: EditorDraft[]; ready: boolean }
 let status: SyncStatus = { text: "正在读取本机数据…", pending: 0, ready: false };
 const listeners = new Set<() => void>();
 export const subscribeSync = (listener: () => void) => { listeners.add(listener); return () => { listeners.delete(listener); }; };
@@ -27,28 +28,44 @@ export const getSyncStatus = () => status;
 function report(next: Partial<SyncStatus>) { status = { ...status, ...next }; listeners.forEach(listener => listener()); }
 let journal: DraftJournal;
 let creations: CreationJournal;
-const RESTORE_COMMITS_KEY = "committed-restores";
+const knownStore = "openoutliner-last-local-save";
+let currentStore = defaultStore;
+let starting = true;
+function assertActive() {
+  if (selectedStore() !== currentStore) throw new DOMException("其他窗口已切换数据库，请重新加载。", "InvalidStateError");
+}
+function rememberStore() {
+  try { localStorage.setItem(knownStore, currentStore); } catch { /* Optional loss detection. */ }
+}
+function startupFailed(error: unknown) {
+  const failure = diagnose(error);
+  report({ failure, ready: false, text: failure.advice, error: failure.detail });
+}
 let committedRestores = new Set<string>();
 const activeCreations = new Set<string>();
 let journalError: string | undefined;
 const draftTimers = new Map<string, ReturnType<typeof setTimeout>>();
 const draftSaveErrors = new Map<string, string>();
+function newOwner() {
+  return currentStore === defaultStore ? crypto.randomUUID() : currentStore + ":" + crypto.randomUUID();
+}
 async function claimEditorOwner(candidate: string): Promise<string> {
   return new Promise<string>(resolve => {
     void navigator.locks.request(`openoutliner-editor-${candidate}`, { ifAvailable: true }, async lock => {
-      if (!lock) { resolve(await claimEditorOwner(crypto.randomUUID())); return; }
+      if (!lock) { resolve(await claimEditorOwner(newOwner())); return; }
       resolve(candidate);
       await new Promise<void>(() => {});
-    }).catch(() => resolve(crypto.randomUUID()));
+    }).catch(() => resolve(newOwner()));
   });
 }
 async function initializeJournal() {
-  let owner: string = crypto.randomUUID();
-  try { owner = sessionStorage.getItem("openoutliner-editor-owner") || owner; } catch { /* Use a new owner when session storage is unavailable. */ }
+  const ownerKey = currentStore === defaultStore ? "openoutliner-editor-owner" : "openoutliner-editor-owner-" + currentStore;
+  let owner: string = newOwner();
+  try { owner = sessionStorage.getItem(ownerKey) || owner; } catch { /* Use a new owner when session storage is unavailable. */ }
   // Duplicating a browser tab copies sessionStorage. Claim the owner so the two
   // live tabs still get independent journal keys; reloads retain their old keys.
   if (navigator.locks) owner = await claimEditorOwner(owner);
-  try { sessionStorage.setItem("openoutliner-editor-owner", owner); } catch { /* Drafts remain discoverable in the recovery panel. */ }
+  try { sessionStorage.setItem(ownerKey, owner); } catch { /* Drafts remain discoverable in the recovery panel. */ }
   let draftStorage: Storage;
   try { draftStorage = localStorage; } catch {
     draftStorage = { length: 0, key: () => null, getItem: () => null, removeItem: () => {}, clear: () => {}, setItem: () => { throw new Error("浏览器不允许保存编辑草稿，请保持页面打开并检查存储权限。"); } };
@@ -97,7 +114,7 @@ export function endCreation(tempId: string, saved: boolean) {
   updateDraftStatus();
 }
 
-export async function recoverPendingCreations() {
+export async function recoverPendingCreations(automatic = false) {
   if (!creations || !navigator.locks) return;
   const replay = async (intent: CreationIntent) => {
     if (activeCreations.has(intent.id)) return;
@@ -121,6 +138,7 @@ export async function recoverPendingCreations() {
     }
   };
   for (const intent of creations.list().sort((a, b) => a.updatedAt.localeCompare(b.updatedAt))) {
+    if (automatic && currentStore !== defaultStore && !intent.owner.startsWith(currentStore + ":")) continue;
     if (intent.owner === creations.owner) await replay(intent);
     else await navigator.locks.request(`openoutliner-editor-${intent.owner}`, { ifAvailable: true }, async lock => {
       if (lock) await replay(intent);
@@ -205,46 +223,40 @@ export async function flushAllNodeDrafts() {
 }
 let storage: Promise<IDBDatabase> | undefined;
 function store() {
-  return storage ??= new Promise<IDBDatabase>((resolve, reject) => {
-    const request = indexedDB.open("openoutliner-offline-v1", 1);
-    request.onupgradeneeded = () => request.result.createObjectStore("state");
-    request.onsuccess = () => resolve(request.result);
-    request.onerror = () => reject(new Error("无法打开本机数据库，请检查浏览器存储权限。"));
-  }).catch(error => {
+  assertActive();
+  return storage ??= openStore(currentStore, () => { storage = undefined; }).catch(error => {
     storage = undefined;
     throw error;
   });
 }
+
 async function read(): Promise<Saved | undefined> {
-  // All callers hold the existing cross-tab openoutliner-data Web Lock.
   const storage = await store();
-  const state = await new Promise<Saved | undefined>((resolve, reject) => {
-    const tx = storage.transaction("state");
-    const records = tx.objectStore("state");
-    const request: IDBRequest<Saved | undefined> = records.get("current");
-    const commits: IDBRequest<string[] | undefined> = records.get(RESTORE_COMMITS_KEY);
-    tx.oncomplete = () => {
-      committedRestores = new Set(Array.isArray(commits.result) ? commits.result : []);
-      resolve(request.result);
-    };
-    tx.onerror = tx.onabort = () => reject(tx.error ?? new Error("无法读取本机数据库。"));
-  });
-  if (!state || !needsStoredUpgrade(state)) return state;
+  const { state, commits } = await readRecords<Saved>(storage);
+  committedRestores = new Set(commits);
+  if (currentStore === defaultStore && localStorage.getItem(knownStore)?.startsWith(defaultStore + "-")) {
+    throw new DOMException("上次使用的恢复副本标记缺失，请核对数据后恢复。", "InvalidStateError");
+  }
+  if (state === undefined) {
+    if (currentStore !== defaultStore || localStorage.getItem(knownStore) || journal?.list().length || creations?.list().length) {
+      throw new DOMException("曾使用的本机数据已缺失，请核对备份后恢复。", "NotFoundError");
+    }
+    return;
+  }
+  if (!state?.bytes) throw new StorageFailure("检查 SQLite", new Error("本机数据库内容缺失"));
+  if (!needsStoredUpgrade(state)) return state;
   const { db, sql } = await openLocal(state.bytes);
   try {
     const upgraded = upgradeStoredState(state, sql, db.export());
-    await new Promise<void>((resolve, reject) => {
-      const tx = storage.transaction("state", "readwrite");
-      const records = tx.objectStore("state");
+    checkLocal(sql);
+    await transaction(storage, "readwrite", records => {
       const backupKey = `before-schema-${state.schemaVersion ?? 0}`;
       const backup = records.get(backupKey);
       backup.onsuccess = () => {
-        // Keep the first pre-upgrade envelope, including its exact original bytes.
         if (backup.result === undefined) records.put(state, backupKey);
         records.put(upgraded, "current");
       };
-      tx.oncomplete = () => resolve();
-      tx.onerror = tx.onabort = () => reject(new Error("本机数据库升级未完成，旧数据未改动；请检查剩余空间后重试。"));
+      return () => undefined;
     });
     return upgraded;
   } finally { db.close(); }
@@ -252,46 +264,52 @@ async function read(): Promise<Saved | undefined> {
 async function save(value: Saved, restoreId?: string): Promise<void> {
   try {
     const db = await store();
-    await new Promise<void>((resolve, reject) => {
-      const tx = db.transaction("state", "readwrite");
-      tx.oncomplete = () => resolve();
-      tx.onerror = tx.onabort = () => reject(new Error("保存到本机失败，请检查剩余空间；本次修改尚未保存。"));
-      try {
-        const records = tx.objectStore("state");
-        records.put(value, "current");
-        if (restoreId) records.put([...committedRestores, restoreId], RESTORE_COMMITS_KEY);
-      } catch (error) {
-        try { tx.abort(); } catch { /* The transaction may already have aborted. */ }
-        reject(error);
-      }
+    await transaction(db, "readwrite", records => {
+      records.put(value, "current");
+      if (restoreId) records.put([...committedRestores, restoreId], commitsKey);
+      return () => undefined;
     });
+    rememberStore();
     if (restoreId) committedRestores.add(restoreId);
     if (status.localSaveError && !journalError && !draftSaveErrors.size && !journal?.hasVolatileDrafts()) report({ localSaveError: undefined });
   } catch (error) {
-    report({ localSaveError: error instanceof Error ? error.message : "保存到本机失败，本次修改尚未保存。" });
+    report({ localSaveError: `保存到本机失败，本次修改尚未保存。${error instanceof Error ? error.message : ""}` });
     throw error;
   }
 }
 const locked = <T>(fn: () => Promise<T>) => {
   if (!navigator.locks) return Promise.reject(new Error("此浏览器不支持安全的离线存储，请使用新版浏览器并通过 HTTPS 访问。"));
-  return navigator.locks.request("openoutliner-data", fn);
+  return navigator.locks.request("openoutliner-data", { signal: AbortSignal.timeout(15_000) }, fn);
 };
 const channel = typeof BroadcastChannel !== "undefined" ? new BroadcastChannel("openoutliner-data") : null;
 function changed() {
   channel?.postMessage("changed");
   window.dispatchEvent(new Event("outliner-data-changed"));
 }
-channel?.addEventListener("message", () => { window.dispatchEvent(new Event("outliner-sync")); void refreshStatus(); });
+channel?.addEventListener("message", () => {
+  if (starting || status.failure) return;
+  window.dispatchEvent(new Event("outliner-sync"));
+  void refreshStatus().catch(error => report({ localSaveError: diagnose(error).advice }));
+});
 let cloudReachable: boolean | undefined;
-async function refreshStatus() {
+async function refreshStatus(check = false) {
   await locked(async () => {
     const state = await read();
     if (!state) return;
     const { db, sql } = await openLocal(state.bytes);
     try {
-      const count = changesBetween(state.base, snapshot(sql)).length;
+      const local = snapshot(sql);
+      if (check) {
+        checkLocal(sql);
+        validateTrees(local);
+        if (!local.workspaces.length && state.base.workspaces.length) {
+          throw new StorageFailure("检查 SQLite", new Error("本机工作区异常缺失"));
+        }
+        rememberStore();
+      }
+      const count = changesBetween(state.base, local).length;
       updateDraftStatus();
-      report({ ready: true, pending: count, conflict: state.conflict?.conflicts, text: state.conflict ? "同步冲突 · 本机修改已保留" : status.draftConflicts?.length ? "编辑冲突 · 两份内容已保留" : status.drafts ? "编辑草稿已保留 · 等待写入本机数据库" : count ? `已保存到本机 · ${count} 条待同步` : !(cloudReachable ?? navigator.onLine) ? "离线 · 数据已保存在本机" : status.error ? "已保存到本机 · 等待连接云端" : "已同步" });
+      report({ ready: true, detached: state.detached, pending: count, conflict: state.conflict?.conflicts, text: state.detached ? "本机恢复副本 · 已暂停同步" : state.conflict ? "同步冲突 · 本机修改已保留" : status.draftConflicts?.length ? "编辑冲突 · 两份内容已保留" : status.drafts ? "编辑草稿已保留 · 等待写入本机数据库" : count ? `已保存到本机 · ${count} 条待同步` : !(cloudReachable ?? navigator.onLine) ? "离线 · 数据已保存在本机" : status.error ? "已保存到本机 · 等待连接云端" : "已同步" });
     } finally { db.close(); }
   });
 }
@@ -365,9 +383,10 @@ export async function localRequest<T>(path: string, method = "GET", body?: unkno
 let timer: ReturnType<typeof setTimeout> | undefined;
 function schedule() { clearTimeout(timer); timer = setTimeout(() => void synchronize(), 700); }
 export async function synchronize(): Promise<void> {
+  if (starting || status.failure || status.detached) return;
   if (!navigator.locks) { report({ error: "请使用支持 Web Locks 的浏览器，并通过 HTTPS 访问。", text: "无法启用离线保存" }); return; }
   await navigator.locks.request("openoutliner-sync", { ifAvailable: true }, async lock => {
-    if (!lock) return;
+    if (!lock || status.failure) return;
     try {
       // A failed draft save must not hold back changes already committed to IndexedDB.
       await flushAllNodeDrafts().catch(() => {});
@@ -377,11 +396,13 @@ export async function synchronize(): Promise<void> {
         const { db, sql } = await openLocal(state.bytes);
         try { return { state, data: snapshot(sql) }; } finally { db.close(); }
       });
+      if (sent?.state.detached) { await refreshStatus(); return; }
       if (sent?.state.conflict) { await refreshStatus(); return; }
       // The browser can report offline while the sync endpoint is reachable.
       const changes = sent ? changesBetween(sent.state.base, sent.data) : [];
       if (changes.length > MAX_SYNC_CHANGES) throw new Error("待同步记录超过 100000 条，本机数据已保留。请先下载恢复备份。");
       report({ text: "正在同步…", error: undefined });
+      assertActive();
       const response = await network(changes.length ? "POST" : "GET", changes.length ? { changes } : undefined, sent?.state.revision).catch(error => {
         cloudReachable = false;
         throw error;
@@ -449,22 +470,67 @@ export async function synchronize(): Promise<void> {
       if (remoteChanged) changed();
       if (remoteChanged) window.dispatchEvent(new Event("outliner-sync"));
     } catch (error) {
+      if (status.ready && (error instanceof StorageFailure || error instanceof DOMException && error.name === "InvalidStateError")) {
+        report({ localSaveError: diagnose(error).advice, text: "本机数据访问失败" });
+        return;
+      }
+      if (!status.ready && error instanceof StorageFailure && error.stage !== "加载 SQLite 模块") {
+        startupFailed(error);
+        return;
+      }
       await refreshStatus().catch(() => {});
       report({ text: status.ready ? "暂未连接云端 · 本机保存可用" : "尚未完成首次同步", error: error instanceof TypeError ? "连接云端失败，将自动重试。" : error instanceof Error ? error.message : "连接失败，请重试" });
     }
   });
 }
+export async function enterRecovery() {
+  if (status.ready || starting) return;
+  await navigator.locks.request("openoutliner-sync", { ifAvailable: true }, lock => {
+    if (!lock) throw new Error("同步仍在进行，请稍后重试。");
+    if (!status.ready) startupFailed(new DOMException("本机尚无可用副本，可从云端或 JSON 备份恢复。", "NotFoundError"));
+  });
+}
+
 export async function initializeOffline() {
-  await initializeJournal();
-  await refreshStatus().catch(error => report({ text: "无法读取本机存储", error: error instanceof Error ? error.message : "存储不可用" }));
-  await recoverPendingCreations().catch(() => {});
-  await flushAllNodeDrafts().catch(() => {});
+  try {
+    currentStore = selectedStore();
+    if (!navigator.locks || !crypto.randomUUID) throw new DOMException("请使用支持 Web Locks 的浏览器，通过 HTTPS 或 localhost 打开应用。", "InvalidStateError");
+    await initializeJournal();
+    updateDraftStatus();
+    try { await refreshStatus(true); }
+    catch (error) {
+      // A transient open failure may clear on a fresh connection. Do not loop on corruption.
+      if (!(error instanceof StorageFailure) || error.stage !== "打开 IndexedDB" ||
+          !["Error", "UnknownError"].includes((error.cause as Error)?.name)) throw error;
+      await new Promise(resolve => setTimeout(resolve, 350));
+      await refreshStatus(true);
+    }
+    if (status.ready) {
+      // Older journals belong to the original dataset. Require explicit replay after a switch.
+      if (status.pendingCreations) await recoverPendingCreations(true).catch(() => {});
+      await flushAllNodeDrafts().catch(() => {});
+    }
+  } catch (error) {
+    updateDraftStatus();
+    startupFailed(error);
+    return;
+  } finally { starting = false; }
   void synchronize();
   window.addEventListener("online", () => void synchronize());
   window.addEventListener("offline", () => void synchronize());
   window.addEventListener("focus", () => void synchronize());
   window.addEventListener("focusout", schedule);
-  window.addEventListener("storage", () => updateDraftStatus());
+  window.addEventListener("storage", event => {
+    if (event.key === activeKey || event.key === null) {
+      try { assertActive(); }
+      catch (error) {
+        // Keep the editor mounted so volatile drafts can still be exported.
+        report({ localSaveError: diagnose(error).advice, text: "本机数据库已切换" });
+        return;
+      }
+    }
+    updateDraftStatus();
+  });
   window.addEventListener("beforeunload", event => {
     // Durable drafts are replayed on reload. Only an actual failed journal
     // write needs the browser's leave-page warning.
@@ -474,11 +540,15 @@ export async function initializeOffline() {
   // Persistence is best effort; only a completed transaction is called saved.
   void navigator.storage?.persist?.().catch(() => {});
 }
-export async function signIn(password: string) {
-  const response = await fetch("/api/login", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ password }) });
+export async function authenticate(password: string) {
+  const response = await fetch("/api/login", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ password }), signal: AbortSignal.timeout(12000) });
   if (!response.ok) throw new Error((await response.json()).error ?? "登录失败");
+}
+export async function signIn(password: string) {
+  await authenticate(password);
   report({ needsLogin: false });
-  await synchronize();
+  if (status.detached) await compareRecovery();
+  else await synchronize();
 }
 export async function resolveConflict(choice: "cloud" | "local") {
   await locked(async () => {
@@ -488,6 +558,10 @@ export async function resolveConflict(choice: "cloud" | "local") {
     try {
       const local = snapshot(sql), cloud = state.conflict.current;
       state.backups.push({ date: new Date().toISOString(), data: choice === "cloud" ? local : cloud });
+      if (state.detached && choice === "local" && removedSystemWorkspaceNames(cloud, local).length) {
+        throw new Error("恢复副本缺少云端系统工作区，不能覆盖云端。");
+      }
+      state.detached = false;
       if (choice === "cloud") { replaceSnapshot(sql, cloud); state.bytes = db.export(); }
       state.base = cloud;
       state.conflict = undefined;
@@ -564,8 +638,30 @@ export async function downloadEditorDrafts() {
   await saveLocalFile(blob, `openoutliner-editor-drafts-${Date.now()}.json`);
 }
 
+type Recovery = { format?: string; local?: Snapshot; outlineHistory?: unknown; base?: unknown; conflict?: { current?: unknown }; backups?: unknown; editorDrafts?: unknown; pendingCreations?: unknown };
+function importVersions(sql: import("../backend/shared/sql.js").SqlDatabase, recovery: Recovery, incoming: Snapshot) {
+  const imported: SnapshotBackup[] = [];
+  const now = new Date().toISOString();
+  const addVersion = (data: unknown, date: string, outlineHistory?: unknown) => {
+    const parsed = parseNativeArchive(sql, { format: "openoutliner-recovery-v1", local: data, outlineHistory });
+    imported.push({ date, data: parsed.local, outlineHistory: parsed.outlineHistory });
+  };
+  if (recovery.backups !== undefined) {
+    if (!Array.isArray(recovery.backups)) throw new Error("备份历史格式无效。");
+    for (const entry of recovery.backups) {
+      if (!entry || typeof entry.date !== "string") throw new Error("备份历史格式无效。");
+      addVersion(entry.data, entry.date, entry.outlineHistory);
+    }
+  }
+  if (recovery.base && changesBetween(incoming, parseNativeArchive(sql, { format: "openoutliner-recovery-v1", local: recovery.base }).local).length) {
+    addVersion(recovery.base, now);
+  }
+  if (recovery.conflict?.current) addVersion(recovery.conflict.current, now);
+  return imported;
+}
+
 export async function restoreRecovery(file: File, confirmRestore: (summary: string) => boolean) {
-  const recovery = await decodeRecovery(file) as { format?: string; local?: Snapshot; outlineHistory?: unknown; base?: unknown; conflict?: { current?: unknown }; backups?: unknown; editorDrafts?: unknown; pendingCreations?: unknown } | null;
+  const recovery = await decodeRecovery(file) as Recovery | null;
   if (!recovery || recovery.format !== "openoutliner-recovery-v1" || !recovery.local) throw new Error("请选择 OpenOutliner 恢复备份文件。");
   const drafts = parseDraftBackup(recovery.editorDrafts);
   const intents = parseCreationBackup(recovery.pendingCreations);
@@ -585,23 +681,8 @@ export async function restoreRecovery(file: File, confirmRestore: (summary: stri
       if (!confirmRestore(summary)) return false;
       // Preserve the imported recovery versions without making an old base
       // the current sync acknowledgement. Invalid attachments fail before writes.
-      const imported: SnapshotBackup[] = [];
+      const imported = importVersions(sql, recovery, incoming);
       const now = new Date().toISOString();
-      const addVersion = (data: unknown, date: string, outlineHistory?: unknown) => {
-        const parsed = parseNativeArchive(sql, { format: "openoutliner-recovery-v1", local: data, outlineHistory });
-        imported.push({ date, data: parsed.local, outlineHistory: parsed.outlineHistory });
-      };
-      if (recovery.backups !== undefined) {
-        if (!Array.isArray(recovery.backups)) throw new Error("备份历史格式无效。");
-        for (const entry of recovery.backups) {
-          if (!entry || typeof entry.date !== "string") throw new Error("备份历史格式无效。");
-          addVersion(entry.data, entry.date, entry.outlineHistory);
-        }
-      }
-      if (recovery.base && changesBetween(incoming, parseNativeArchive(sql, { format: "openoutliner-recovery-v1", local: recovery.base }).local).length) {
-        addVersion(recovery.base, now);
-      }
-      if (recovery.conflict?.current) addVersion(recovery.conflict.current, now);
       restoreNativeArchive(sql, archive);
       state.backups.push(...imported, { date: now, data: previous.local, outlineHistory: previous.outlineHistory });
       state.bytes = db.export();
@@ -658,4 +739,142 @@ export async function prepareForAppUpdate(): Promise<void> {
     if (creations.list().some(intent => intent.owner === creations.owner)) throw new Error("请先保存或恢复待创建大纲，再更新应用。");
     if (journal.list().some(draft => draft.owner === journal.owner && !draft.archived)) throw new Error("请先处理当前页面的编辑草稿，再更新应用。");
   });
+}
+
+// Emergency recovery never calls synchronize(): even authentication and downloads
+// must work when opening the active IndexedDB database fails.
+export async function pullRecovery(): Promise<FullEnvelope | undefined> {
+  const response = await network("GET", undefined, undefined, false).catch(() => {
+    throw new Error("连接云端失败，请检查网络或选择本机 JSON 备份。");
+  });
+  if (response.status === 401) return;
+  if (!response.ok) throw new Error(`云端暂不可用 (${response.status})。`);
+  const full: FullEnvelope = await response.json();
+  if (full?.version !== 1 || !full.data?.workspaces?.length ||
+      await digestSnapshot(canonicalSnapshot(full.data)) !== full.revision) {
+    throw new Error("云端快照为空或校验失败，已取消恢复。");
+  }
+  validateTrees(full.data);
+  return full;
+}
+
+export function describeSnapshot(data: Snapshot) {
+  const count = data.nodes.filter(row => row.parent_id !== null && row.deleted_at === null).length;
+  return `${data.workspaces.length} 个工作区，${count} 条有效大纲`;
+}
+
+export async function compareRecovery() {
+  const remote = await pullRecovery();
+  if (!remote) { report({ needsLogin: true }); return; }
+  await locked(async () => {
+    const state = await read();
+    if (!state?.detached || state.conflict) return;
+    const { db, sql } = await openLocal(state.bytes);
+    try {
+      const local = snapshot(sql);
+      // Also validate constraints with the same schema before presenting a choice.
+      replaceSnapshot(sql, remote.data);
+      state.conflict = { current: remote.data, conflicts: [
+        `本机：${describeSnapshot(local)}。云端：${describeSnapshot(remote.data)}。选择本机可能会删除其他设备上的数据。`
+      ] };
+      await save(state);
+    } finally { db.close(); }
+  });
+  await refreshStatus();
+  changed();
+}
+
+export async function rescueHistory() {
+  const { state } = await locked(async () => readRecords<Saved>(await store()));
+  if (!state?.base) throw new Error("没有可读取的历史版本。");
+  const blob = encodeRecovery({ format: "openoutliner-recovery-v1", local: state.base,
+    backups: state.backups, conflict: state.conflict });
+  await saveLocalFile(blob, "openoutliner-history.json");
+}
+
+export async function rescueLocal() {
+  const { state } = await locked(async () => readRecords<Saved>(await store()));
+  if (!state?.bytes) throw new Error("未读到原始数据，请尝试单独导出草稿。");
+  try {
+    const { db, sql } = await openLocal(state.bytes);
+    try {
+      checkLocal(sql);
+      return saveLocalFile(encodeRecovery({ ...exportNativeArchive(sql), backups: state.backups, base: state.base,
+        conflict: state.conflict, editorDrafts: journal.list(), pendingCreations: creations.list() }), "openoutliner-rescued.json");
+    } finally { db.close(); }
+  } catch {
+    // Preserve even unreadable SQLite bytes for manual salvage.
+    await saveLocalFile(new Blob([new Uint8Array(state.bytes)]), "openoutliner-damaged.sqlite");
+  }
+}
+
+export async function rebuild(source: File | FullEnvelope) {
+  const remote = source instanceof File ? undefined : source;
+  const input: Recovery = source instanceof File ? await decodeRecovery(source) as Recovery
+    : { format: "openoutliner-recovery-v1", local: source.data };
+  const { db, sql } = await openLocal();
+  let state: Saved;
+  try {
+    restoreNativeArchive(sql, input);
+    const local = snapshot(sql);
+    checkLocal(sql);
+    if (!local.workspaces.length) throw new Error("恢复数据中没有工作区。");
+    if (remote && await digestSnapshot(canonicalSnapshot(local)) !== remote.revision) {
+      throw new Error("恢复后的数据与云端版本不一致。");
+    }
+    state = { bytes: db.export(), schemaVersion: SCHEMA_VERSION, base: local,
+      revision: remote?.revision ?? "", detached: !remote, backups: importVersions(sql, input, local) };
+  } finally { db.close(); }
+  const drafts = parseDraftBackup(input.editorDrafts);
+  const intents = parseCreationBackup(input.pendingCreations);
+  const restoreId = drafts.length || intents.length ? crypto.randomUUID() : undefined;
+  const summary = remote ? "从云端恢复" : "从 JSON 恢复，自动同步将暂停";
+  if (!window.confirm(`${summary}：${describeSnapshot(state.base)}。\n请关闭其他窗口。将切换到新副本并保留原库，未同步的修改可能不在新副本中。确认继续？`)) return;
+  if (!navigator.locks || !journal || !creations) throw new Error("本机存储不可用，请使用支持安全存储的浏览器。");
+  await navigator.locks.request("openoutliner-sync", { ifAvailable: true }, async lock => {
+    if (!lock) throw new Error("其他窗口正在同步，请关闭后重试。");
+    await locked(async () => {
+      assertActive();
+      const name = defaultStore + "-" + crypto.randomUUID();
+      const target = await openStore(name);
+      const markers = [...committedRestores];
+      if (restoreId) markers.push(restoreId);
+      try {
+        await transaction(target, "readwrite", records => {
+          records.add(state, "current");
+          records.add(markers, commitsKey);
+          return () => undefined;
+        });
+      } finally { target.close(); }
+      const reopened = await openStore(name);
+      try {
+        const saved = await readRecords<Saved>(reopened);
+        if (!saved.state?.bytes || saved.state.detached !== state.detached ||
+            saved.state.revision !== state.revision || (restoreId && !saved.commits.includes(restoreId))) {
+          throw new Error("新数据库回读失败。");
+        }
+        const copy = await openLocal(saved.state.bytes);
+        try {
+          checkLocal(copy.sql);
+          if (changesBetween(state.base, snapshot(copy.sql)).length) throw new Error("新数据库内容不一致。");
+        } finally { copy.db.close(); }
+      } finally { reopened.close(); }
+      try {
+        if (restoreId) {
+          journal.restore(drafts, restoreId);
+          creations.restore(intents, restoreId);
+        }
+        assertActive();
+        // The only commit point. Nothing above writes to or deletes the old database.
+        activateStore(name);
+      } catch (error) {
+        if (restoreId) {
+          try { journal.discardRestore(restoreId); } catch { /* Not active. */ }
+          try { creations.discardRestore(restoreId); } catch { /* Not active. */ }
+        }
+        throw error;
+      }
+    });
+  });
+  window.location.reload();
 }

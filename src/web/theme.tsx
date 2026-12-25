@@ -26,8 +26,10 @@ export function ThemeProvider({
   storageKey = "openoutliner-theme"
 }: ThemeProviderProps) {
   const [theme, setThemeState] = useState<Theme>(() => {
-    const storedTheme = localStorage.getItem(storageKey);
-    return isTheme(storedTheme) ? storedTheme : defaultTheme;
+    try {
+      const storedTheme = localStorage.getItem(storageKey);
+      return isTheme(storedTheme) ? storedTheme : defaultTheme;
+    } catch { return defaultTheme; }
   });
 
   useEffect(() => {

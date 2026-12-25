@@ -2,6 +2,15 @@ import initSqlJs, { type Database, type SqlJsStatic, type SqlValue as BrowserVal
 import wasmUrl from "sql.js/dist/sql-wasm.wasm?url";
 import type { SqlDatabase, SqlValue } from "../backend/shared/sql.js";
 import { migrate } from "../backend/shared/schema.js";
+import { StorageFailure } from "./storageHealth";
+
+export function checkLocal(sql: SqlDatabase) {
+  const rows = sql.prepare("PRAGMA quick_check(1)").all();
+  if (rows.length !== 1 || rows[0].quick_check !== "ok" || sql.prepare("PRAGMA foreign_key_check").get()) {
+    throw new StorageFailure("检查 SQLite", new Error("完整性或外键检查失败"));
+  }
+}
+
 let runtime: Promise<SqlJsStatic> | undefined;
 
 async function loadRuntime() {
@@ -16,8 +25,12 @@ async function loadRuntime() {
 export async function openLocal(bytes?: Uint8Array): Promise<{ db: Database; sql: SqlDatabase }> {
   const SQL = await (runtime ??= loadRuntime().catch(error => {
     runtime = undefined;
-    throw error;
+    throw new StorageFailure("加载 SQLite 模块", error);
   }));
+  if (bytes !== undefined && (!(bytes instanceof Uint8Array) || bytes.length < 100 ||
+      new TextDecoder().decode(bytes.subarray(0, 16)) !== "SQLite format 3\0")) {
+    throw new StorageFailure("检查 SQLite", new Error("数据库文件头无效"));
+  }
   const db = new SQL.Database(bytes);
   db.run("PRAGMA foreign_keys = ON;");
   const query = (sql: string, values: SqlValue[]) => {

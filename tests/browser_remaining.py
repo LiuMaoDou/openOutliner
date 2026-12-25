@@ -255,6 +255,121 @@ def sync_with_offline_browser_flag(browser, base, node):
         context.close()
 
 
+def database_recovery(browser, base, node):
+    original = request(base, '/api/sync')
+    with browser.new_context(service_workers='block', viewport={'width': 390, 'height': 740}) as context:
+        page = context.new_page()
+        calls = []
+        page.on('request', lambda req: calls.append(req.method) if '/api/sync' in req.url else None)
+        page.add_init_script("""{
+          const open = IDBFactory.prototype.open;
+          IDBFactory.prototype.open = function(name, ...args) {
+            if (name !== 'openoutliner-offline-v1') return open.call(this, name, ...args);
+            const req = {error: new DOMException('Internal error opening backing store', 'UnknownError')};
+            setTimeout(() => req.onerror(), 0);
+            return req;
+          };
+          const id = 'openoutliner-draft-v1:old:node:title';
+          localStorage.setItem(id, JSON.stringify({id, nodeId:'node', field:'title', value:'unsaved', expected:'', owner:'old'}));
+        }""")
+        page.goto(base)
+        expect(page.get_by_role('heading', name='无法读取本机数据')).to_be_visible()
+        expect(page.locator('details')).to_contain_text('UnknownError')
+        assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+        page.screenshot(path=str(ARTIFACTS/'database-recovery.png'))
+        page.evaluate("window.dispatchEvent(new Event('focus'))")
+        with page.expect_download() as result:
+            page.get_by_text('导出可读草稿', exact=False).click()
+        assert json.loads(result.value.path().read_text())['drafts'][0]['value'] == 'unsaved'
+        assert not calls
+        page.route('**/api/sync', lambda route: route.fulfill(json={**original, 'revision': 'wrong'}), times=1)
+        page.get_by_text('检查云端数据').click()
+        expect(page.get_by_text('云端快照为空或校验失败', exact=False)).to_be_visible()
+        assert not page.evaluate("localStorage.getItem('openoutliner-active-store')")
+        page.get_by_text('检查云端数据').click()
+        restore = page.get_by_text('从云端重建本机数据库')
+        page.once('dialog', lambda dialog: dialog.dismiss())
+        restore.click()
+        expect(restore).to_be_enabled()
+        assert not page.evaluate("localStorage.getItem('openoutliner-active-store')")
+        page.evaluate("""() => {
+          const add = IDBObjectStore.prototype.add;
+          IDBObjectStore.prototype.add = function(...args) {
+            IDBObjectStore.prototype.add = add;
+            throw new DOMException('No space', 'QuotaExceededError');
+          };
+        }""")
+        page.once('dialog', lambda dialog: dialog.accept())
+        restore.click()
+        expect(page.get_by_text('本机存储空间不足', exact=False)).to_be_visible()
+        assert not page.evaluate("localStorage.getItem('openoutliner-active-store')")
+        with page.expect_download() as result:
+            page.get_by_text('下载云端备份').click()
+        assert json.loads(result.value.path().read_text())['local'] == original['data']
+        page.once('dialog', lambda dialog: dialog.accept())
+        restore.click()
+        row(page, node).wait_for(state='visible', timeout=10000)
+        assert page.evaluate("localStorage.getItem('openoutliner-active-store')")
+        assert 'POST' not in calls
+
+    with browser.new_context(service_workers='block') as context:
+        page = context.new_page()
+        page.goto(base)
+        row(page, node).wait_for(state='visible')
+        stale = context.new_page()
+        stale.goto(base)
+        row(stale, node).wait_for(state='visible')
+        stale.evaluate("navigator.locks.request('openoutliner-sync', () => {})")
+        # Damage the actual SQLite payload in IndexedDB while leaving the other records readable.
+        page.evaluate("""() => new Promise(resolve => {
+          const open = indexedDB.open('openoutliner-offline-v1');
+          open.onsuccess = () => {
+            const tx = open.result.transaction('state', 'readwrite'), store = tx.objectStore('state');
+            const get = store.get('current');
+            get.onsuccess = () => store.put({...get.result, bytes:new Uint8Array([1,2,3])}, 'current');
+            tx.oncomplete = () => {open.result.close();resolve()};
+          };
+        })""")
+        page.reload()
+        expect(page.get_by_role('alert')).to_contain_text('SQLite')
+        with page.expect_download() as result:
+            page.get_by_text('导出本机数据或原始 SQLite 文件').click()
+        assert result.value.path().read_bytes() == bytes([1,2,3])
+        with page.expect_download() as result:
+            page.get_by_text('导出本机基准和历史版本').click()
+        assert json.loads(result.value.path().read_text())['local'] == original['data']
+        calls = []
+        page.on('request', lambda req: calls.append(req.method) if '/api/sync' in req.url else None)
+        backup = {'format': 'openoutliner-recovery-v1', 'local': original['data']}
+        picker = page.locator('input[type=file]')
+        picker.set_input_files({'name': 'bad.json', 'mimeType': 'application/json', 'buffer': b'{bad'})
+        expect(page.get_by_text('备份不是有效', exact=False)).to_be_visible()
+        assert not page.evaluate("localStorage.getItem('openoutliner-active-store')")
+        page.once('dialog', lambda dialog: dialog.accept())
+        picker.set_input_files({'name': 'copy.json', 'mimeType': 'application/json',
+                                'buffer': json.dumps(backup).encode()})
+        row(page, node).wait_for(state='visible', timeout=10000)
+        stale.locator('.syncIndicator').click()
+        expect(stale.get_by_role('alert')).to_contain_text('其他窗口已切换数据库')
+        stale.close()
+        page.reload()
+        page.locator('.syncIndicator').click()
+        expect(page.get_by_role('status')).to_contain_text('已暂停同步')
+        page.evaluate("window.dispatchEvent(new Event('focus'))")
+        assert not calls
+        page.get_by_text('核对云端版本').click()
+        expect(page.get_by_text('采用本机，备份云端')).to_be_visible()
+        assert calls == ['GET']
+        assert page.evaluate("""() => new Promise(resolve => {
+          const req = indexedDB.open('openoutliner-offline-v1');
+          req.onsuccess = () => {
+            const get = req.result.transaction('state').objectStore('state').get('current');
+            get.onsuccess = () => resolve(Array.from(get.result.bytes));
+          };
+        })""") == [1,2,3]
+    assert request(base, '/api/sync')['revision'] == original['revision']
+
+
 def retry_local_startup(browser, base, node):
     context = browser.new_context(service_workers='block')
     context.add_init_script("""(() => {
@@ -432,6 +547,7 @@ def run():
                         print('PASS actual service worker: multi-client activation refused; single-client explicit update reloads safely',flush=True)
                         sync_with_offline_browser_flag(browser, base, nodes[0])
                         print('PASS automatic sync with a reachable server and a false browser online flag', flush=True)
+                        database_recovery(browser, base, nodes[0])
                         retry_local_startup(browser, base, nodes[0])
                         sync_committed_edit_despite_draft_failure(browser, base, nodes[0], nodes[1])
                         failed_attachment_cannot_replace_archive(browser, base, nodes[0], nodes[2])

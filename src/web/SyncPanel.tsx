@@ -4,7 +4,7 @@ import { RECOVERY_CAPACITY_LABEL } from "./recoveryFile";
 import { CircleAlert, Database, FileDown, Upload, X } from "lucide-react";
 import { createPortal } from "react-dom";
 import { useEffect, useId, useLayoutEffect, useRef, useState, useSyncExternalStore, type CSSProperties } from "react";
-import { pendingCreationList, recoverPendingCreations, downloadBackup, recoveryVersions, downloadRecovery, pendingEditorDrafts, resolveEditorDraft, getSyncStatus, resolveConflict, restoreRecovery, signIn, subscribeSync } from "./offline";
+import { compareRecovery, downloadEditorDrafts, enterRecovery, pendingCreationList, recoverPendingCreations, downloadBackup, recoveryVersions, downloadRecovery, pendingEditorDrafts, resolveEditorDraft, getSyncStatus, resolveConflict, restoreRecovery, signIn, subscribeSync } from "./offline";
 
 export function SyncPanel({ embedded = false, compact = false }: {
   embedded?: boolean;
@@ -23,7 +23,7 @@ export function SyncPanel({ embedded = false, compact = false }: {
   const triggerRef = useRef<HTMLButtonElement | null>(null);
   const detailsRef = useRef<HTMLElement | null>(null);
   const recoveryInputRef = useRef<HTMLInputElement | null>(null);
-  const attention = status.localSaveError ? "保存失败" : status.draftConflicts?.length ? "编辑冲突" : status.conflict ? "同步冲突" : status.needsLogin ? "需要登录" : !status.ready && status.error ? "尚未就绪" : update.available ? "有更新" : "";
+  const attention = status.localSaveError ? "保存失败" : status.draftConflicts?.length ? "编辑冲突" : status.conflict ? "同步冲突" : status.needsLogin ? "需要登录" : status.detached ? "同步已暂停" : !status.ready && status.error ? "尚未就绪" : update.available ? "有更新" : "";
   const forcedOpen = Boolean(status.needsLogin || !status.ready);
   const detailsVisible = open || forcedOpen;
   const closePanel = () => { setOpen(false); triggerRef.current?.focus({ preventScroll: true }); };
@@ -134,6 +134,9 @@ export function SyncPanel({ embedded = false, compact = false }: {
         {!forcedOpen && <button className="syncIconButton syncClose" type="button" aria-label="关闭备份与恢复" onClick={closePanel}><X size={16} /></button>}
       </header>
       {(error || status.localSaveError || status.error) && <p role="alert">{error || status.localSaveError || status.error}</p>}
+      {!status.ready && (status.error || status.needsLogin) &&
+        <button disabled={busy} onClick={() => void act(enterRecovery)}>进入数据恢复模式</button>}
+      {status.localSaveError && <button disabled={busy} onClick={() => void act(downloadEditorDrafts)}>单独导出草稿</button>}
       {status.ready && <div>
         <button className="syncActionRow" type="button" disabled={busy} onClick={() => void act(downloadRecovery, true)}><FileDown size={16} /><span>下载备份</span><small>全部工作区</small></button>
         <button className="syncActionRow" type="button" disabled={busy} onClick={() => recoveryInputRef.current?.click()}><Upload size={16} /><span>恢复备份</span><small>JSON</small></button>
@@ -148,11 +151,17 @@ export function SyncPanel({ embedded = false, compact = false }: {
           <label>访问密码<input aria-label="访问密码" type="password" autoComplete="current-password" value={password} onChange={event => setPassword(event.target.value)} /></label>
           <button disabled={busy || !password}>登录并同步</button>
         </form>}
+        {status.detached && !status.conflict && !status.needsLogin && <div>
+          <p>正在使用 JSON 恢复副本。自动同步已暂停，请下载备份后核对云端数据。</p>
+          <button disabled={busy} onClick={() => void act(compareRecovery)}>核对云端版本</button>
+        </div>}
         {status.conflict && <div>
           <p>检测到同步冲突或云端数据异常。选择后，另一版本会保留在本机恢复备份中。选择“本机”将以当前整套本机数据替换此次云端版本。请先核对并下载备份。</p>
           <ul>{status.conflict.slice(0,10).map((text, i) => <li key={i}>{text}</li>)}</ul>
           <button disabled={busy} onClick={() => void act(() => resolveConflict("cloud"))}>采用云端，备份本机</button>
-          <button disabled={busy} onClick={() => void act(() => resolveConflict("local"))}>采用本机，备份云端</button>
+          <button disabled={busy} onClick={() => {
+            if (!status.detached || window.confirm("采用本机副本可能删除云端和其他设备的数据。确认已核对并备份？")) void act(() => resolveConflict("local"));
+          }}>采用本机，备份云端</button>
         </div>}
         {Boolean(status.pendingCreations) && <div>
           <strong>待创建大纲恢复</strong>

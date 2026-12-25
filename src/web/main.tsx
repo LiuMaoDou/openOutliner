@@ -1,6 +1,7 @@
 import { observeAppUpdates } from "./appUpdates";
 import { AppUpdateProgress } from "./AppUpdatePanel";
 import { initializeOffline, getSyncStatus, subscribeSync } from "./offline";
+import { DatabaseRecoveryPanel } from "./DatabaseRecoveryPanel";
 import { SyncPanel } from "./SyncPanel";
 import React from "react";
 import { createRoot } from "react-dom/client";
@@ -55,6 +56,8 @@ createRoot(document.getElementById("root") as HTMLElement).render(
 
 function OfflineApp() {
   const ready = React.useSyncExternalStore(subscribeSync, () => getSyncStatus().ready);
+  const failure = React.useSyncExternalStore(subscribeSync, () => getSyncStatus().failure);
+  if (failure) return <DatabaseRecoveryPanel status={getSyncStatus()} />;
   return ready ? <App /> : <SyncPanel />;
 }
 void initializeOffline().catch(error => console.error("Offline initialization failed", error));
