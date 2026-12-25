@@ -177,7 +177,10 @@ def editor_checks(page, a, b, nodes, other, mapped):
 
 
 def recovery_check(page, directory):
-    page.route('**/api/sync*',lambda route:route.abort())
+    # A single glob star stops at '/'. Also block the staged uploads used
+    # above 32 MiB so this local round trip cannot change later tests' server data.
+    page.route('**/api/sync*', lambda route: route.abort())
+    page.route('**/api/sync/**', lambda route: route.abort())
     page.locator('.syncIndicator').click()
     with page.expect_download() as info:
         page.get_by_role('button',name='下载备份').click()
@@ -528,7 +531,9 @@ def run():
                                 page.screenshot(path=str(ARTIFACTS/f'remaining-{theme}.png'))
                                 print(f'PASS {theme}: real Markdown caret mapping, keyboard copy, delayed deletion/move failure after workspace switch, preservation of later title edits',flush=True)
                                 if theme=='light':
+                                    before = request(base, '/api/sync')['revision']
                                     recovery_check(page,directory)
+                                    assert request(base, '/api/sync')['revision'] == before
                                     print('PASS actual browser recovery: import and re-export above 32 MiB',flush=True)
                             except Exception:
                                 page.screenshot(path=str(ARTIFACTS/f'remaining-{theme}-failure.png'))
