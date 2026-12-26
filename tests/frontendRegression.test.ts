@@ -4,7 +4,7 @@ import type { OutlineTreeNode } from "../src/web/api.js";
 import { getDueReminderCutoff, getDueReminderNodes } from "../src/web/dueTasks.js";
 
 const node = (id: string, title: string, children: OutlineTreeNode[] = [], patch: Partial<OutlineTreeNode> = {}): OutlineTreeNode => ({
-  id, title, children, workspaceId: "workspace", parentId: null, position: 0,
+  id, title, children, workspaceId: "system:today", parentId: null, position: 0,
   body: "", knowledge: null, dueDate: null, done: false, collapsed: false, createdAt: "", updatedAt: "", tags: [], fieldValues: [], ...patch
 });
 
@@ -30,7 +30,7 @@ describe("due reminders", () => {
       node("removed", "Removed", [], { dueDate: "2026-09-20" }),
       node("completed", "Completed", [], { dueDate: "2026-09-20" }),
       node("rescheduled", "Rescheduled", [], { dueDate: "2026-09-20" }),
-      node("other", "Other page", [], { workspaceId: "other-page", dueDate: "2026-09-19" })
+      node("other", "Other page", [], { workspaceId: "system:week", dueDate: "2026-09-19" })
     ];
     const { state } = fromNestedTree(node("root", "Page", [
       node("edited", "New title", [], { dueDate: "2026-09-21" }),
@@ -40,6 +40,9 @@ describe("due reminders", () => {
     expect(getDueReminderNodes(state, cutoff, previous).map(item => [item.id, item.title]))
       .toEqual([["other", "Other page"], ["edited", "New title"]]);
     expect(getDueReminderNodes(null, cutoff, previous)).toHaveLength(5);
+    const custom = node("custom", "Custom workspace", [], { workspaceId: "custom", dueDate: cutoff });
+    const customState = fromNestedTree(node("custom-root", "Today", [custom], { workspaceId: "custom" })).state;
+    expect(getDueReminderNodes(customState, cutoff, [custom])).toEqual([]);
     const moved = node("edited", "New title", [], { workspaceId: "destination", dueDate: "2026-09-21" });
     expect(getDueReminderNodes(state, cutoff, [moved]).map(item => item.id)).toEqual(["edited"]);
   });

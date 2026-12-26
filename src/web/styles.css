@@ -1432,6 +1432,28 @@ input.workspaceItemTitle:focus-visible {
   overflow-anchor: none;
 }
 
+.inboxOverview {
+  margin-top: 24px;
+  padding-top: 16px;
+  border-top: 1px solid var(--border);
+}
+.inboxOverview h2 { margin: 0 0 12px; font-size: 1rem; }
+.inboxOverview details + details { margin-top: 8px; }
+.inboxOverview summary { padding: 5px 0; cursor: pointer; font-weight: 600; }
+.inboxOverview summary::marker, .inboxOverview small, .inboxOverview time { color: var(--muted-foreground); }
+.inboxOverview small { margin-inline-start: 4px; font-weight: 400; }
+.inboxOverview ul { margin: 2px 0 0; padding: 0; list-style: none; }
+.inboxOverview li { content-visibility: auto; contain-intrinsic-size: auto 30px; }
+.inboxOverview li button {
+  display: flex; align-items: baseline; gap: 8px; width: 100%; padding: 5px 8px;
+  border: 0; border-radius: var(--radius); background: transparent;
+  color: var(--foreground); text-align: start; overflow-wrap: anywhere;
+}
+.inboxOverview li button::before { content: "•"; color: var(--muted-foreground); }
+.inboxOverview li button:hover, .inboxOverview li button:focus-visible { background: var(--accent); }
+.inboxOverview time { margin-inline-start: auto; white-space: nowrap; font-size: .8rem; }
+.inboxCompleted { color: var(--muted-foreground); text-decoration: line-through; }
+
 .virtualOutlineList {
   position: relative;
   width: 100%;

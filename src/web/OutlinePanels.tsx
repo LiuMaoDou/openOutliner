@@ -24,7 +24,7 @@ export function OverdueTasks({ nodes, workspaces, onOpen }: {
       <button
         className="overdueHeader"
         type="button"
-        title="Unfinished tasks across all pages due by tomorrow, including overdue tasks"
+        title="Unfinished tasks in built-in lists due by tomorrow, including overdue tasks"
         aria-expanded={!collapsed}
         onClick={() => setCollapsed(current => !current)}
       >

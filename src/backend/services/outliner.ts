@@ -11,6 +11,7 @@ import type {
   FieldDefinition,
   FieldType,
   FieldValue,
+  InboxPlanningGroup,
   OutlineNode,
   OutlineTreeNode,
   RecycleBinEntry,
@@ -1012,6 +1013,35 @@ export class OutlinerService {
     ).all().map(rowToNode);
   }
 
+  listInboxPlanningGroups(): InboxPlanningGroup[] {
+    const lists = systemWorkspaces.filter(workspace => workspace.key !== "inbox")
+    const rows = this.db.prepare(
+      `SELECT id, parent_id, title, due_date, done FROM nodes
+       WHERE deleted_at IS NULL AND parent_id IS NOT NULL
+         AND workspace_id IN (${lists.map(() => "?").join(", ")})
+       ORDER BY parent_id, ${siblingOrder}`
+    ).all(...lists.map(workspace => workspace.id)) as Row[]
+    const children = new Map<string, Row[]>()
+    for (const row of rows) {
+      const parent = text(row.parent_id)
+      const siblings = children.get(parent)
+      if (siblings) siblings.push(row)
+      else children.set(parent, [row])
+    }
+    return lists.map(({ id: workspaceId, name, rootNodeId }) => {
+      const items: InboxPlanningGroup["items"] = []
+      const stack = (children.get(rootNodeId) ?? []).map(row => ({ row, depth: 0 })).reverse()
+      while (stack.length) {
+        const { row, depth } = stack.pop()!
+        const id = text(row.id)
+        items.push({ id, title: text(row.title), dueDate: nullableText(row.due_date), done: Boolean(number(row.done)), depth })
+        const nested = children.get(id) ?? []
+        for (let i = nested.length - 1; i >= 0; i--) stack.push({ row: nested[i], depth: depth + 1 })
+      }
+      return { workspaceId, name, items }
+    })
+  }
+
   listDueReminderNodes(cutoff: string): OutlineNode[] {
     const date = normalizeDueDate(cutoff);
     if (!date) throw new ValidationError("A reminder cutoff date is required.");
@@ -1019,10 +1049,11 @@ export class OutlinerService {
       `SELECT nodes.* FROM nodes
        JOIN workspaces ON workspaces.id = nodes.workspace_id
        WHERE nodes.deleted_at IS NULL AND nodes.done = 0
+         AND nodes.workspace_id IN (${systemWorkspaceIdParameters})
          AND nodes.id != workspaces.root_node_id
          AND nodes.due_date IS NOT NULL AND nodes.due_date <= ?
        ORDER BY nodes.due_date ASC, nodes.position ASC, nodes.title ASC, nodes.id ASC`
-    ).all(date).map(rowToNode);
+    ).all(...systemWorkspaceIds, date).map(rowToNode);
   }
 
   listRecycleBin(): RecycleBinEntry[] {

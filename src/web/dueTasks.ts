@@ -1,5 +1,6 @@
 import type { FlatTreeState } from "./flatTree";
 import type { OutlineNode } from "./api";
+import { getSystemWorkspace } from "../backend/shared/systemWorkspaces"
 
 export function getDueReminderCutoff(now = new Date()): string {
   const tomorrow = new Date(now);
@@ -18,7 +19,7 @@ export function getDueReminderNodes(state: FlatTreeState | null, cutoff: string,
     ...Object.values(state?.nodes ?? {}).filter(node => node.id !== state?.rootId)
   ];
   return nodes
-    .filter(node => !node.done && node.dueDate !== null && node.dueDate <= cutoff)
+    .filter(node => !node.done && node.dueDate !== null && node.dueDate <= cutoff && getSystemWorkspace(node.workspaceId))
     .sort((left, right) => (left.dueDate ?? "").localeCompare(right.dueDate ?? "")
       || left.position - right.position
       || left.title.localeCompare(right.title)

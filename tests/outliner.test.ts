@@ -104,6 +104,34 @@ describe("OutlinerService", () => {
     expect(service.getNode(node.id).knowledge).toBe(answer)
   })
 
+  it("shows every planning list in Inbox in outline order without creating or duplicating notes", () => {
+    const overview = () => service.listInboxPlanningGroups()
+    expect(dispatch(service, "GET", "/api/system/inbox/overview")).toEqual(
+      ["today", "week", "month", "year", "life"].map(key =>
+        ({ workspaceId: `system:${key}`, name: key[0].toUpperCase() + key.slice(1), items: [] })))
+    expect(service.listWorkspaces().some(w => w.id.startsWith("system:"))).toBe(false)
+    const today = service.ensureTodayWorkspace()
+    const last = service.createNode({ parentId: today.rootNodeId, title: "Later", done: true })
+    const parent = service.createNode({ parentId: today.rootNodeId, title: "Plan", position: 0 })
+    service.updateNode(parent.id, { collapsed: true })
+    const child = service.createNode({ parentId: parent.id, title: "Nested plan" })
+    const removed = service.createNode({ parentId: parent.id, title: "Removed" })
+    service.deleteNode(removed.id)
+    const inbox = dispatch(service, "POST", "/api/system/inbox")
+    service.createNode({ parentId: inbox.rootNodeId, title: "Inbox only" })
+    const custom = service.createWorkspace("Today")
+    service.createNode({ parentId: custom.rootNodeId, title: "Private project" })
+    expect(overview().flatMap(group => group.items)).toEqual([
+      { id: parent.id, title: "Plan", dueDate: null, done: false, depth: 0 },
+      { id: child.id, title: "Nested plan", dueDate: null, done: false, depth: 1 },
+      { id: last.id, title: "Later", dueDate: null, done: true, depth: 0 }
+    ])
+    const week = dispatch(service, "POST", "/api/system/week")
+    service.moveNodesToWorkspace([parent.id], week.id)
+    expect(overview()[0].items.map(item => item.id)).toEqual([last.id])
+    expect(overview()[1].items.map(item => item.id)).toEqual([parent.id, child.id])
+  })
+
   it.each(["Inbox", "Today", "Week", "Month", "Year", "Life"])("keeps %s as a persistent independent list with undated items by default", name => {
     const key = name.toLowerCase()
     const path = `/api/system/${key}`
@@ -182,9 +210,10 @@ describe("OutlinerService", () => {
     expect(shouldHandleOutlineSelectAll({ key: "a" }, true, true)).toBeFalsy();
   });
 
-  it("queries reminders across all pages and refreshes after edits, deletion, restoration and moves", () => {
-    const first = service.createWorkspace("First page");
-    const second = service.createWorkspace("Nested page", undefined, undefined, first.id);
+  it("queries reminders in built-in lists and refreshes after edits, deletion, restoration and moves", () => {
+    const first = dispatch(service, "POST", "/api/system/inbox");
+    const second = dispatch(service, "POST", "/api/system/life");
+    const custom = service.createWorkspace("Life", undefined, undefined, second.id);
     const due = (parentId: string, title: string, dueDate = "2026-09-21") => {
       const created = service.createNode({ parentId, title });
       return service.updateNode(created.id, { dueDate });
@@ -209,8 +238,9 @@ describe("OutlinerService", () => {
     service.updateNode(tomorrow.id, { dueDate: null });
     service.updateNode(firstTask.id, { done: true });
     expect(query().map(node => node.id)).toEqual([hidden.id]);
-    service.deleteWorkspace(second.id);
+    service.moveNodesToWorkspace([parent.id], custom.id);
     expect(query()).toEqual([]);
+    expect(service.listScheduledNodes().map(node => node.id)).toContain(hidden.id);
     expect(() => dispatch(service, "GET", "/api/due-reminders")).toThrow();
   });
 

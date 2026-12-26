@@ -73,6 +73,12 @@ export interface OutlineTreeNode extends OutlineNode {
   children: OutlineTreeNode[];
 }
 
+export interface InboxPlanningGroup {
+  workspaceId: string
+  name: string
+  items: (Pick<OutlineNode, "id" | "title" | "dueDate" | "done"> & { depth: number })[]
+}
+
 export interface TaggedNodePathSegment {
   id: string;
   title: string;

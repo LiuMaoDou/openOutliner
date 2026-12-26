@@ -29,6 +29,8 @@ def system_drop_check(browser, base):
     nodes = [request(base, '/api/nodes', {'parentId': source['rootNodeId'], 'title': f'Outline {i}'})
              for i, _ in enumerate(targets)]
     child = request(base, '/api/nodes', {'parentId': nodes[0]['id'], 'title': 'Child outline'})
+    nested = request(base, '/api/nodes', {'parentId': nodes[1]['id'], 'title': 'Undated planning child'})
+    request(base, '/api/nodes', {'parentId': source['rootNodeId'], 'title': 'Ordinary workspace only'})
     assert not any(workspace['id'].startswith('system:') for workspace in request(base, '/api/workspaces'))
     with browser.new_context(viewport={'width': 1440, 'height': 1000}) as context:
         page = context.new_page()
@@ -54,6 +56,18 @@ def system_drop_check(browser, base):
             if index < len(nodes) - 1:
                 switch(page, source, nodes[index + 1])
                 expect(row(page, node)).to_have_count(0)
+
+        overview = page.get_by_role('region', name='Planning lists')
+        for index, name in enumerate(targets[1:-1], start=1):
+            group = overview.locator('details').filter(has=page.locator('summary').get_by_text(name, exact=False))
+            expect(group.get_by_text(f'Outline {index}', exact=True)).to_be_visible()
+        expect(overview.get_by_text('Ordinary workspace only')).to_have_count(0)
+        expect(overview.get_by_text('Child outline', exact=True)).to_have_count(0)
+        page.get_by_role('textbox', name='Search').fill('Undated planning')
+        expect(overview.locator('li')).to_have_count(1)
+        overview.get_by_text('Undated planning child').click()
+        expect(page.get_by_role('heading', name='Today', exact=True)).to_be_visible()
+        expect(row(page, nested)).to_have_attribute('data-selected', 'true')
 
 
 def point(page, node, text):

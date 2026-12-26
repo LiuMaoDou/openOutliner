@@ -7,6 +7,7 @@ import { OutlinerService } from "../src/backend/services/outliner.js";
 import {
   createXtuisSender, startWeChatReminders, WeChatReminderService, type WeChatReminderMessage
 } from "../src/backend/services/wechatReminders.js";
+import { getSystemWorkspace } from "../src/backend/shared/systemWorkspaces.js";
 import { replaceSnapshot, snapshot } from "../src/backend/shared/sync.js";
 
 let directory: string;
@@ -20,7 +21,7 @@ beforeEach(() => {
   path = join(directory, "test.sqlite");
   db = openDatabase(path);
   outliner = new OutlinerService(db);
-  rootId = outliner.createWorkspace("工作任务").rootNodeId;
+  rootId = outliner.ensureTodayWorkspace().rootNodeId;
 });
 afterEach(() => {
   vi.useRealTimers();
@@ -36,12 +37,13 @@ function task(title: string, dueDate: string, parentId = rootId) {
 }
 
 describe("daily WeChat due reminders", () => {
-  it("starts at 09:00 Beijing time and includes two-day, tomorrow, today and overdue tasks across workspaces", async () => {
+  it("starts at 09:00 Beijing time and includes two-day, tomorrow, today and overdue tasks in built-in lists", async () => {
     let now = new Date("2026-11-13T00:59:59Z");
     task("两天后", "2026-11-15");
     task("明天", "2026-11-14");
     task("今天", "2026-11-13");
-    const other = outliner.createWorkspace("另一工作区");
+    const other = outliner.ensureSystemWorkspace(getSystemWorkspace("system:week")!);
+    task("普通工作区任务", "2026-11-10", outliner.createWorkspace("Week").rootNodeId);
     task("逾期任务", "2026-11-10", other.rootNodeId);
     task("三天后不提醒", "2026-11-16");
     const done = task("已完成不提醒", "2026-11-13");
@@ -60,9 +62,9 @@ describe("daily WeChat due reminders", () => {
     expect(send).toHaveBeenCalledTimes(1);
     const message = send.mock.calls[0][0];
     expect(message.text).toContain("4 项");
-    for (const text of ["两天后", "明天", "今天", "逾期任务", "工作任务", "另一工作区", "还有 2 天到期", "逾期 3 天"])
+    for (const text of ["两天后", "明天", "今天", "逾期任务", "Today", "Week", "还有 2 天到期", "逾期 3 天"])
       expect(message.desp).toContain(text);
-    for (const text of ["三天后不提醒", "已完成不提醒", "已删除不提醒", "子任务", "无截止日期不提醒"])
+    for (const text of ["普通工作区任务", "三天后不提醒", "已完成不提醒", "已删除不提醒", "子任务", "无截止日期不提醒"])
       expect(message.desp).not.toContain(text);
     expect(await service.tick()).toBe(false);
   });

@@ -38,6 +38,7 @@ import { useTheme, type Theme } from "./theme";
 import { rollbackTreeMutation } from "./optimisticRollback";
 import { clearTitleNativeSelection, shouldCopyNodes } from "./selectionOwnership";
 import { getDueReminderCutoff, getDueReminderNodes } from "./dueTasks";
+import { InboxOverview } from "./InboxOverview"
 import { Calendar } from "./Calendar";
 import { getSystemWorkspace, systemWorkspaces, TODAY_WORKSPACE_ID, type SystemWorkspace } from "../backend/shared/systemWorkspaces"
 import { canAddOutlineDivider, formatOutlineTitle, outlineTitleLabel, splitOutlineLines, splitOutlineTitle } from "../backend/shared/outlineTitle";
@@ -1871,7 +1872,7 @@ export function App() {
     if (pendingSystemWorkspaceRef.current === workspace.id) selectWorkspace(workspace.id)
   }
 
-  const openOverdueNode = (node: OutlineNode) => {
+  const openOutlineNode = (node: Pick<OutlineNode, "workspaceId" | "id">) => {
     const nodeId = node.id;
     setSearch("");
     clearTagFilter();
@@ -2695,7 +2696,7 @@ export function App() {
           </div>
         )}
 
-        {isCalendarWorkspace ? <Calendar workspaces={workspaces} search={search} onOpen={openOverdueNode} /> : <section
+        {isCalendarWorkspace ? <Calendar workspaces={workspaces} search={search} onOpen={openOutlineNode} /> : <section
           className={isInspectorOpen && !isSystemTagsWorkspace && !isRecycleBinWorkspace ? "contentGrid" : "contentGrid commentsClosed"}
           ref={contentGridRef}
           style={{ "--inspector-width": `${inspectorWidth}px` } as CSSProperties}
@@ -2996,8 +2997,10 @@ export function App() {
                   <span>First node</span>
                 </button>
               ) : (
-                <div className="outlineEmptyState">{isTagFiltering ? "No tagged nodes" : "No matching nodes"}</div>
+                <div className="outlineEmptyState">{isTagFiltering ? "No tagged nodes"
+                  : systemWorkspace?.key === "inbox" ? "No matching Inbox outlines" : "No matching nodes"}</div>
               )}
+              {systemWorkspace?.key === "inbox" && !isTagFiltering && <InboxOverview search={search} onOpen={openOutlineNode} />}
             </div>
           </div>
 
@@ -3050,7 +3053,7 @@ export function App() {
               ) : (
                 <div className="emptyInspector">No node selected</div>
               )}
-              <OverdueTasks nodes={overdueNodes} workspaces={workspaces} onOpen={openOverdueNode} />
+              <OverdueTasks nodes={overdueNodes} workspaces={workspaces} onOpen={openOutlineNode} />
             </aside>
           )}
           {!isInspectorOpen && !isSystemTagsWorkspace && !isRecycleBinWorkspace && (
