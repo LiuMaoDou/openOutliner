@@ -192,6 +192,42 @@ def check_selected_outline_actions(page, selection, translation_route):
     expect(page.get_by_role("textbox", name="Workspace title")).to_have_value("Prepare the handouts.")
 
 
+def check_append(browser, base, last):
+    # Delay the real data lock so typing into the optimistic row is deterministic.
+    with browser.new_context(service_workers="block", viewport={"width": 390, "height": 800},
+                             is_mobile=True, has_touch=True) as context:
+        page = context.new_page()
+        page.goto(base)
+        source = page.locator(f'[data-node-id="{last["id"]}"] .nodeTitle')
+        source.wait_for(state="attached")
+        page.evaluate("""() => new Promise(ready => navigator.locks.request('openoutliner-sync',
+            () => new Promise(release => { window.releaseSync = release; ready() })))""")
+        page.evaluate("""() => {
+            window.saves = 0
+            addEventListener('outliner-data-changed', () => window.saves++)
+        }""")
+        for text, saves in [("", 1), ("追加时输入中文", 3)]:
+            source.evaluate("el => { el.focus(); el.setSelectionRange(el.value.length, el.value.length) }")
+            page.evaluate("""() => new Promise(ready => navigator.locks.request('openoutliner-data',
+                () => new Promise(release => { window.releaseData = release; ready() })))""")
+            page.keyboard.press("Enter")
+            temp = page.locator('.nodeRow[data-node-id^="temp-"]')
+            temp.wait_for(state="attached")
+            node_id = temp.get_attribute("data-node-id")[5:]
+            if text:
+                temp.locator(".nodeTitle").fill(text)
+            page.evaluate("window.releaseData()")
+            source = page.locator(f'[data-node-id="{node_id}"] .nodeTitle')
+            expect(source).to_have_value(text)
+            page.wait_for_function("""() => !Object.keys(localStorage).some(
+                key => key.startsWith('openoutliner-create-v1:'))""")
+            assert page.evaluate("window.saves") == saves
+        page.route("**/api/sync**", lambda route: route.abort())
+        page.reload()
+        expect(source).to_have_value("追加时输入中文")
+        print("PASS mobile append commits once and preserves text typed before creation returns", flush=True)
+
+
 def run():
     if not (ROOT / "dist/backend/server/index.js").exists():
         raise RuntimeError("Run npm run build before the browser tests.")
@@ -232,8 +268,9 @@ def run():
                     {"title": "请确认座位。\n请发送邀请。"}
                 ]]
                 with sync_playwright() as p:
-                    browser = p.chromium.launch()
+                    browser = p.chromium.launch(executable_path=os.getenv("OO_CHROMIUM_PATH"))
                     try:
+                        check_append(browser, base, selection[-1])
                         for theme in ["light", "dark"]:
                             context = browser.new_context(viewport={"width": 1440, "height": 1000},
                                                           permissions=["clipboard-read", "clipboard-write"])

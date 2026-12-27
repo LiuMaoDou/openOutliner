@@ -87,6 +87,37 @@ afterEach(() => {
 });
 
 describe("OutlinerService", () => {
+  it("limits tail history reads to one ID and preserves order through undo, redo and gap repair", () => {
+    const ws = service.createWorkspace("Appends");
+    const parentId = ws.rootNodeId;
+    const first = service.createNode({ parentId, title: "First" });
+    const statements: string[] = [];
+    const tracked = new OutlinerService({
+      exec: sql => db.exec(sql),
+      prepare: sql => { statements.push(sql); return db.prepare(sql); }
+    });
+    const last = tracked.createNode({ parentId, title: "Last", position: 1 });
+    expect(statements.filter(sql => sql.startsWith("SELECT * FROM nodes WHERE workspace_id"))).toEqual([
+      "SELECT * FROM nodes WHERE workspace_id = ? AND id = ?",
+      "SELECT * FROM nodes WHERE workspace_id = ? AND id = ?"
+    ]);
+    const order = () => service.listChildren(parentId).map(n => [n.title, n.position]);
+    service.undoOutline(ws.id);
+    expect(order()).toEqual([["First", 0]]);
+    service.redoOutline(ws.id);
+    expect(service.getNode(last.id)).toEqual(last);
+    service.createNode({ parentId, title: "Middle", position: 1 });
+    expect(order()).toEqual([["First", 0], ["Middle", 1], ["Last", 2]]);
+    service.undoOutline(ws.id);
+    expect(order()).toEqual([["First", 0], ["Last", 1]]);
+    db.prepare("UPDATE nodes SET position=5 WHERE id=?").run(last.id);
+    service.createNode({ parentId, title: "Tail" });
+    expect(order()).toEqual([["First", 0], ["Last", 1], ["Tail", 2]]);
+    service.undoOutline(ws.id);
+    expect(order()).toEqual([["First", 0], ["Last", 5]]);
+    expect(service.getNode(first.id)).toEqual(first);
+  });
+
   it("saves knowledge alongside Notes and rejects stale edits atomically", () => {
     const workspace = service.createWorkspace("Knowledge")
     const node = service.createNode({ parentId: workspace.rootNodeId, title: "Question", body: "Private notes" })

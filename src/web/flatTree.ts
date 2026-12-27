@@ -88,6 +88,35 @@ export function selectedNodeText(state: FlatTreeState, selectedIds: Iterable<str
     .join("\n");
 }
 
+function matches(node: FlatNodeData, query: string, cache?: WeakMap<FlatNodeData, string>) {
+  let text = cache?.get(node);
+  if (text === undefined) {
+    text = `${node.title}\n${node.body}\n${node.knowledge ?? ""}`.toLowerCase();
+    cache?.set(node, text);
+  }
+  return text.includes(query);
+}
+
+/** Limit a more specific query to prior hits only on the exact same immutable tree.
+ * Backspacing, changing workspaces or editing the tree starts a new traversal. */
+export function createOutlineSearch() {
+  const cache = new WeakMap<FlatNodeData, string>();
+  let previous: { state: FlatTreeState; query: string; ids: string[] } | undefined;
+  return (state: FlatTreeState, query: string): string[] => {
+    const normalized = query.trim().toLowerCase();
+    if (!normalized) {
+      previous = undefined;
+      return computeVisibleIds(state);
+    }
+    if (previous?.state === state && previous.query === normalized) return previous.ids;
+    const ids = previous?.state === state && normalized.startsWith(previous.query)
+      ? previous.ids.filter(id => matches(state.nodes[id], normalized, cache))
+      : searchNodeIds(state, query, cache);
+    previous = { state, query: normalized, ids };
+    return ids;
+  };
+}
+
 /** Search the entire outline in document order, including collapsed branches. */
 export function searchNodeIds(state: FlatTreeState, query: string, cache?: WeakMap<FlatNodeData, string>): string[] {
   const normalized = query.trim().toLowerCase();
@@ -98,15 +127,7 @@ export function searchNodeIds(state: FlatTreeState, query: string, cache?: WeakM
     const id = stack.pop()!;
     const node = state.nodes[id];
     if (!node) continue;
-    if (id !== state.rootId) {
-      // Immutable edits replace the node, so a changed note cannot hit its old entry.
-      let text = cache?.get(node);
-      if (text === undefined) {
-        text = `${node.title}\n${node.body}\n${node.knowledge ?? ""}`.toLowerCase();
-        cache?.set(node, text);
-      }
-      if (text.includes(normalized)) ids.push(id);
-    }
+    if (id !== state.rootId && matches(node, normalized, cache)) ids.push(id);
     for (let index = node.childIds.length - 1; index >= 0; index -= 1) stack.push(node.childIds[index]);
   }
   return ids;
@@ -137,7 +158,7 @@ export function updateNode(
   patch: Partial<FlatNodeData>
 ): FlatTreeState {
   const node = state.nodes[id];
-  if (!node) return state;
+  if (!node || (Object.keys(patch) as (keyof FlatNodeData)[]).every(key => Object.is(node[key], patch[key]))) return state;
   return {
     ...state,
     nodes: {

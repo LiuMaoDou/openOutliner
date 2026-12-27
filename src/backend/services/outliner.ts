@@ -611,10 +611,13 @@ export class OutlinerService {
       }
       return rowToNode(existing);
     }
-    return this.recordOutlineMutation(parent.workspaceId, "Create outline", null, () => {
-      this.transaction(() => {
-        const siblings = this.listSiblingPositions(input.parentId);
-        const position = clamp(input.position ?? siblings.length, 0, siblings.length);
+    return this.transaction(() => {
+      const siblings = this.listSiblingPositions(input.parentId);
+      const position = clamp(input.position ?? siblings.length, 0, siblings.length);
+      // Only a dense tail append leaves every existing sibling untouched.
+      const appendOnly = position === siblings.length && siblings.every((row, i) =>
+        row.position === i && row.parentId === input.parentId);
+      return this.recordOutlineMutation(parent.workspaceId, "Create outline", null, () => {
         const now = timestamp();
         this.db
           .prepare(
@@ -634,11 +637,12 @@ export class OutlinerService {
             now,
             now
           );
-        siblings.splice(position, 0, { id, parentId: input.parentId, position });
-        this.writeSiblingPositions(input.parentId, siblings, now);
-      });
-
-      return this.getNode(id);
+        if (!appendOnly) {
+          siblings.splice(position, 0, { id, parentId: input.parentId, position });
+          this.writeSiblingPositions(input.parentId, siblings, now);
+        }
+        return this.getNode(id);
+      }, appendOnly ? id : undefined);
     });
   }
 
@@ -1825,7 +1829,7 @@ export class OutlinerService {
   }
 
   private captureOutlineSnapshot(workspaceId: string, affectedNodeId?: string): OutlineNodeSnapshot[] {
-    // Field edits affect only one row; structural operations still snapshot the
+    // Field edits and dense tail appends affect only one row. Otherwise snapshot the
     // workspace so undo captures every changed sibling and descendant.
     return (this.db
       .prepare(affectedNodeId === undefined

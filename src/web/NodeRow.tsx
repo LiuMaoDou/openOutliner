@@ -427,8 +427,9 @@ export function NodeRow({
     onPatchLocal({ dueDate });
     onCommit({ dueDate });
   };
-  useEffect(() => {
+  useLayoutEffect(() => {
     const input = titleInputRef.current;
+    // Size once after React commits typing or composition, before the next paint.
     // Offscreen editors do not determine row height. Avoid a forced layout on each mount.
     if (input && document.activeElement === input) resizeTitleInput(input);
   }, [localTitle]);
@@ -654,7 +655,6 @@ export function NodeRow({
           onChange={event => {
             const value = event.target.value;
             setLocalTitle(value);
-            resizeTitleInput(event.currentTarget);
             syncTitleDebounced(value);
             inlineTags.refresh(event.currentTarget);
           }}

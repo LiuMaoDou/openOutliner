@@ -54,7 +54,7 @@ import {
   fromNestedTree,
   computeVisibleIds,
   selectedNodeText,
-  searchNodeIds,
+  createOutlineSearch,
   updateNode,
   insertNode,
   removeNode,
@@ -810,13 +810,13 @@ export function App() {
   const isSearching = search.trim().length > 0;
   const isTagFiltering = activeTagFilter.length > 0;
   // Release normalized notes (including any embedded image data) when search ends.
-  const searchCache = useMemo(() => isSearching ? new WeakMap<FlatNodeData, string>() : undefined, [isSearching]);
-  const filteredNodes = useMemo(() => searchCache && flatState
-    ? searchNodeIds(flatState, search, searchCache)
-    : visibleIds, [searchCache, flatState, search, visibleIds]);
-  const selectedOutlines = selectedNodeIds.size > 1 && flatState
+  const searchOutline = useMemo(() => isSearching ? createOutlineSearch() : undefined, [isSearching]);
+  const filteredNodes = useMemo(() => searchOutline && flatState
+    ? searchOutline(flatState, search)
+    : visibleIds, [searchOutline, flatState, search, visibleIds]);
+  const selectedOutlines = useMemo(() => selectedNodeIds.size > 1 && flatState
     ? filteredNodes.flatMap(id => selectedNodeIds.has(id) && flatState.nodes[id] ? [flatState.nodes[id]] : [])
-    : [];
+    : [], [selectedNodeIds, flatState, filteredNodes]);
   const selectionActions: OutlineSelectionActions | undefined = selectedNodeIds.size > 1 ? {
     canTranslate: selectedOutlines.some(node => splitOutlineTitle(node.title).text.trim()),
     canSplit: selectedOutlines.some(node => splitOutlineLines(node.title).length >= 2),
@@ -1207,7 +1207,9 @@ export function App() {
           .then(() => loadOutlineHistory(workspaceIdRef.current))
           .catch(toError(setError));
       }
-      if (pendingTitle !== undefined || (draft && (draft.title || draft.body || draft.dueDate || draft.done || draft.collapsed))) {
+      if (latestTitle !== created.title || replacement.body !== created.body ||
+          replacement.dueDate !== created.dueDate || replacement.done !== created.done ||
+          replacement.collapsed !== created.collapsed) {
         await patchNode(created.id, {
           title: latestTitle,
           body: replacement.body,

@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { mobileRange } from "../src/web/VirtualOutlineList";
-import { computeVisibleIds, fromNestedTree, getSiblingIndex, isDescendant, moveNode, removeNodes, searchNodeIds, selectedNodeText, updateNode } from "../src/web/flatTree.js";
+import { createOutlineSearch, computeVisibleIds, fromNestedTree, getSiblingIndex, isDescendant, moveNode, removeNodes, searchNodeIds, selectedNodeText, updateNode } from "../src/web/flatTree.js";
 import type { OutlineTreeNode } from "../src/web/api.js";
 import { getDueReminderCutoff, getDueReminderNodes } from "../src/web/dueTasks.js";
 
@@ -59,6 +59,25 @@ describe("due reminders", () => {
 });
 
 describe("outline search", () => {
+  it("narrows Chinese and Latin matches without losing hidden rows or stale edits", () => {
+    const search = createOutlineSearch();
+    const { state } = fromNestedTree(node("r", "Title", [
+      node("a", "概率", [node("hidden", "Other", [], { knowledge: "概率论 A" })], { collapsed: true }),
+      node("b", "概率论 B"), node("c", "Other")
+    ]));
+    expect(search(state, "概率")).toEqual(["a", "hidden", "b"]);
+    expect(search(state, " 概率论 a ")).toEqual(["hidden"]);
+    expect(search(state, "概率论")).toEqual(["hidden", "b"]);
+    expect(search(state, "概率论 Z")).toEqual([]);
+    expect(updateNode(state, "b", { title: "概率论 B" })).toBe(state);
+    const edited = updateNode(state, "b", { title: "概率论 Zero" });
+    expect(search(edited, "概率论 ze")).toEqual(["b"]);
+    expect(search(edited, "")).toEqual(["a", "b", "c"]);
+    expect(search(edited, "other")).toEqual(["hidden", "c"]);
+    const other = fromNestedTree(node("r2", "Workspace", [node("x", "Others")])).state;
+    expect(search(other, "others")).toEqual(["x"]);
+  });
+
   it("keeps cached search results current when a note changes or is removed", () => {
     const { state } = fromNestedTree(node("root", "Workspace", [
       node("a", "First", [], { knowledge: "Original answer" }), node("b", "Second")
