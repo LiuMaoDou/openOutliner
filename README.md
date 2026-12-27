@@ -157,7 +157,8 @@ npm run build
 - `npm run typecheck` validates backend and web TypeScript projects.
 - `npm test` runs the Vitest suite, including outline services, import/export, sync, authentication, offline caching, calendar behavior, and frontend regressions.
 - `npm run build` compiles the backend and production web bundle.
-- After building, run `python tests/browser_scroll.py --runs 4 --slowdown 2` with Python Playwright and Chromium installed. The [mobile scroll benchmark](tests/browser_scroll.py) uses 2,400 temporary notes and three sync requests per run. Use `--no-sync` for a scroll-only control on the same machine. Compare the 99th percentile, worst interval, intervals above 100 ms and total main-thread long-task duration across repeated runs.
+- After building, run `node tests/benchmark.mjs 10000` with Node 26. The [in-memory benchmark](tests/benchmark.mjs) compares full snapshot restore with and without the parent index, unchanged server polls, and refining a selective Chinese query. It checks results for equality and reports median timings for each operation. These ratios apply only to the measured steps.
+- After building, run `python tests/browser_scroll.py --runs 4 --slowdown 2` with Python Playwright and Chromium installed. The [mobile scroll benchmark](tests/browser_scroll.py) uses 2,400 temporary notes and three sync requests per run. Use `--desktop --slowdown 1` for the desktop layout and `--no-sync` for a scroll-only control on the same machine. Compare the 99th percentile, worst interval, intervals above 100 ms and total main-thread long-task duration across repeated runs.
 - `npm run server` runs only the backend API.
 - `npm run mcp` starts the MCP server.
 
