@@ -886,6 +886,96 @@ def offline_replica_check(browser, base):
             device.close()
 
 
+def incremental_check(browser, base):
+    # Run last so other cases can exercise the monolithic legacy format.
+    workspace = request(base, '/api/workspaces', {'name': 'Block persistence'})
+    target = request(base, '/api/nodes', {'parentId': workspace['rootNodeId'], 'title': 'Original'})
+    request(base, '/api/nodes', {'parentId': workspace['rootNodeId'], 'title': 'Payload', 'body': 'x' * 1500000})
+    with browser.new_context(service_workers='block') as context:
+        page = context.new_page()
+        page.add_init_script("""
+          window.writes = []
+          window.saved = []
+          window.failures = []
+          addEventListener('outliner-draft-saved', e => saved.push(e.detail.value))
+          addEventListener('outliner-draft-error', e => failures.push(e.detail.error.message))
+          const put = IDBObjectStore.prototype.put
+          IDBObjectStore.prototype.put = function(value, key) {
+            if (this.name === 'state') {
+              writes.push(key)
+              if (window.rejectHead && key === 'current') {
+                throw new DOMException('Simulated full disk', 'QuotaExceededError')
+              }
+            }
+            return put.apply(this, arguments)
+          }
+        """)
+        page.goto(base)
+        switch(page, workspace, target)
+        page.evaluate("navigator.locks.request('openoutliner-sync', () => {})")
+        context.route('**/api/sync**', lambda route: route.abort())
+        head = """() => new Promise((resolve, reject) => {
+          const open = indexedDB.open('openoutliner-offline-v1', 1)
+          open.onsuccess = () => {
+            const db = open.result, tx = db.transaction('state')
+            const req = tx.objectStore('state').get('current')
+            tx.oncomplete = () => { db.close(); resolve(req.result) }
+            tx.onabort = () => reject(tx.error)
+          }
+        })"""
+        original = page.evaluate(head)
+        assert original['format'] == 'sqlite-blocks-v1' and 'bytes' not in original
+        title = row(page, target).locator('textarea.nodeTitle')
+        page.evaluate("window.writes = []")
+        title.focus()
+        page.keyboard.press('End')
+        page.keyboard.type(' typing')
+        page.keyboard.insert_text('连续输入')
+        title.blur()
+        expected = 'Original typing连续输入'
+        page.wait_for_function("text => saved.includes(text)", arg=expected)
+        state = page.evaluate(head)
+        assert state['metadata'] == original['metadata'] and state['generation'] != original['generation']
+        writes = page.evaluate('writes')
+        blocks = [key for key in writes if isinstance(key, list) and key[0] == 'sqlite-block']
+        assert 0 < len(blocks) < len(original['versions']) and 'sqlite-metadata' not in writes, writes
+        # Fail after the block puts, before the new head. The worker must
+        # forget the speculative image and the local journal must survive.
+        page.evaluate("window.rejectHead = true")
+        title.focus()
+        title.fill('Retry this edit')
+        title.blur()
+        page.wait_for_function("failures.some(e => e.includes('Simulated full disk'))")
+        assert page.evaluate(head) == state
+        assert 'Retry this edit' not in page.evaluate('saved')
+        assert page.evaluate("""Object.keys(localStorage).some(k =>
+          k.startsWith('openoutliner-draft-v1:') && JSON.parse(localStorage[k]).value === 'Retry this edit')""")
+        second = context.new_page()
+        second.goto(base)
+        switch(second, workspace, target)
+        expect(row(second, target).locator('textarea.nodeTitle')).to_have_value(expected)
+        # Reload the journal owner. Replay must preserve the new value and
+        # create a readable, committed database for an independent client.
+        page.reload()
+        page.wait_for_function("saved.includes('Retry this edit')")
+        second.reload()
+        switch(second, workspace, target)
+        expect(row(second, target).locator('textarea.nodeTitle')).to_have_value('Retry this edit')
+        replayed = page.evaluate(head)
+        assert replayed['generation'] != state['generation']
+        second.close()
+        context.unroute('**/api/sync**')
+        page.evaluate("""async () => {
+          await navigator.locks.request('openoutliner-sync', () => {})
+          window.dispatchEvent(new Event('online'))
+          await navigator.locks.request('openoutliner-sync', () => {})
+        }""")
+        assert request(base, '/api/nodes/' + target['id'])['title'] == 'Retry this edit'
+        synced = page.evaluate(head)
+        assert synced['metadata'] != replayed['metadata']
+        assert synced['versions'] == replayed['versions']
+
+
 def run():
     with tempfile.TemporaryDirectory(prefix='oo-remaining-') as directory, socket.socket() as probe:
         probe.bind(('127.0.0.1',0));port=probe.getsockname()[1];probe.close()
@@ -957,6 +1047,8 @@ def run():
                         print('PASS three offline devices, atomic conflict and recovery backup', flush=True)
                         mobile_touch_check(browser, base)
                         print('PASS mobile scrolling, tap to edit, long-press drag and dismissible login', flush=True)
+                        incremental_check(browser, base)
+                        print('PASS incremental edits, quota rollback, cross-tab reads and draft replay', flush=True)
                     finally:browser.close()
             finally:
                 server.terminate()

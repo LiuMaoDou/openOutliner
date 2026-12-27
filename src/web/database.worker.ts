@@ -6,7 +6,9 @@ self.onmessage = async ({ data }: MessageEvent<DatabaseRequest>) => {
   try {
     const result = await executeTask(task, args)
     const bytes = result && typeof result === "object" && "bytes" in result ? result.bytes : undefined
-    self.postMessage({ id, result } satisfies DatabaseReply, { transfer: bytes ? [bytes.buffer] : [] })
+    const update = result && typeof result === "object" && "update" in result ? result.update : undefined
+    const transfer = bytes ? [bytes.buffer] : update?.blocks.map(block => block.bytes.buffer) ?? []
+    self.postMessage({ id, result } satisfies DatabaseReply, { transfer })
   } catch (error) {
     const cause = error instanceof StorageFailure ? error.cause : error
     self.postMessage({

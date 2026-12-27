@@ -1,3 +1,4 @@
+import { putState, putUpdate, type BlockUpdate, type Head } from "./databaseBlocks";
 import { encodeRecovery, decodeRecovery } from "./recoveryFile";
 import { saveLocalFile } from "./saveFile";
 import { DIRECT_SYNC_BYTES, MAX_STAGED_SYNC_BYTES, MAX_SYNC_CHANGES, SYNC_CHUNK_BYTES } from "../backend/shared/uploadLimits.js";
@@ -32,6 +33,8 @@ let creations: CreationJournal;
 const knownStore = "openoutliner-last-local-save";
 let currentStore = defaultStore;
 let starting = true;
+let blockStore = false;
+const committedImages = new WeakMap<Uint8Array, Head>();
 function assertActive() {
   if (selectedStore() !== currentStore) throw new DOMException("其他窗口已切换数据库，请重新加载。", "InvalidStateError");
 }
@@ -154,12 +157,14 @@ export async function recoverPendingCreations(automatic = false) {
 export function beginNodeEdit(nodeId: string, field: DraftField, expectedValue: string) { journal.begin(nodeId, field, expectedValue); }
 export function readNodeDraft(nodeId: string, field: DraftField) { return journal?.get(nodeId, field)?.value; }
 export function stageNodeDraft(nodeId: string, field: DraftField, value: string, expectedValue: string) {
-  try {
-    journal.stage(nodeId, field, value, expectedValue);
-    if (journalError && !journal.hasVolatileDrafts()) { journalError = undefined; report({ localSaveError: [...draftSaveErrors.values()][0] }); }
-  } catch (error) { journalError = error instanceof Error ? error.message : "编辑草稿尚未保存，请勿关闭页面。"; report({ localSaveError: journalError }); }
-  updateDraftStatus();
   const key = `${nodeId}:${field}`;
+  try {
+    const draft = journal.stage(nodeId, field, value, expectedValue);
+    // The recovery write remains synchronous on every input. Only the first
+    // key in a burst changes the count shown by the sync panel.
+    if (!draftTimers.has(key) || draft.conflict || journalError) updateDraftStatus();
+    if (journalError && !journal.hasVolatileDrafts()) { journalError = undefined; report({ localSaveError: [...draftSaveErrors.values()][0] }); }
+  } catch (error) { journalError = error instanceof Error ? error.message : "编辑草稿尚未保存，请勿关闭页面。"; updateDraftStatus(); }
   clearTimeout(draftTimers.get(key));
   draftTimers.set(key, setTimeout(() => { draftTimers.delete(key); void flushNodeDraft(nodeId, field).catch(() => {}); }, 300));
 }
@@ -177,19 +182,32 @@ export async function flushNodeDraft(nodeId: string, field: DraftField): Promise
     const draft = journal.get(nodeId, field);
     if (!draft) return;
     if (draft.conflict) throw new Error(draft.conflict.message);
-    const state = await read();
-    if (!state) throw new Error("请先完成首次同步，编辑草稿已保留。");
-    const result = await runDatabase("draft", state.bytes, draft);
-    if (result.conflict !== undefined) {
-      const message = result.conflict === null ? "编辑的节点已被删除，草稿已保留。" : "另一个页面或设备修改了同一字段，草稿与当前内容均已保留。";
-      journal.conflict(draft, result.conflict, message);
+    assertActive();
+    const stored = blockStore ? await runDatabase("storedMutation", currentStore, { draft }) : undefined;
+    let conflict: string | null | undefined;
+    if (stored) {
+      acceptStoreRead(stored.commits);
+      conflict = stored.conflict;
+      if (stored.update) {
+        await saveUpdate(stored.update);
+        didSave = true;
+      }
+    } else {
+      const state = await read();
+      if (!state) throw new Error("请先完成首次同步，编辑草稿已保留。");
+      const result = await runDatabase("draft", state.bytes, draft);
+      conflict = result.conflict;
+      if (result.bytes) {
+        state.bytes = result.bytes;
+        await save(state);
+        didSave = true;
+      }
+    }
+    if (conflict !== undefined) {
+      const message = conflict === null ? "编辑的节点已被删除，草稿已保留。" : "另一个页面或设备修改了同一字段，草稿与当前内容均已保留。";
+      journal.conflict(draft, conflict, message);
       updateDraftStatus();
       throw new Error(message);
-    }
-    if (result.bytes) {
-      state.bytes = result.bytes;
-      await save(state);
-      didSave = true;
     }
     journal.acknowledge(draft);
     draftSaveErrors.delete(key);
@@ -237,7 +255,8 @@ function acceptStoreRead(commits: string[]) {
 
 async function read(): Promise<Saved | undefined> {
   const storage = await store();
-  const { state, commits } = await readRecords<Saved>(storage);
+  const { state, commits, head } = await readRecords<Saved>(storage);
+  blockStore = !!head;
   acceptStoreRead(commits);
   if (state === undefined) {
     if (currentStore !== defaultStore || localStorage.getItem(knownStore) || journal?.list().length || creations?.list().length) {
@@ -246,7 +265,10 @@ async function read(): Promise<Saved | undefined> {
     return;
   }
   if (!state?.bytes) throw new StorageFailure("检查 SQLite", new Error("本机数据库内容缺失"));
-  if (!needsStoredUpgrade(state)) return state;
+  if (!needsStoredUpgrade(state)) {
+    if (head) committedImages.set(state.bytes, head);
+    return state;
+  }
   const { db, sql } = await openLocal(state.bytes);
   try {
     const upgraded = upgradeStoredState(state, sql, db.export());
@@ -256,29 +278,42 @@ async function read(): Promise<Saved | undefined> {
       const backup = records.get(backupKey);
       backup.onsuccess = () => {
         if (backup.result === undefined) records.put(state, backupKey);
-        records.put(upgraded, "current");
+        putState(records, upgraded);
       };
       return () => undefined;
     });
     return upgraded;
   } finally { db.close(); }
 }
+function savedLocally() {
+  rememberStore();
+  if (status.localSaveError && !journalError && !draftSaveErrors.size && !journal?.hasVolatileDrafts()) report({ localSaveError: undefined });
+}
+function saveFailed(error: unknown): never {
+  report({ localSaveError: `保存到本机失败，本次修改尚未保存。${error instanceof Error ? error.message : ""}` });
+  throw error;
+}
+async function saveUpdate(update: BlockUpdate) {
+  try {
+    await transaction(await store(), "readwrite", (records, abort) => {
+      putUpdate(records, update, abort);
+      return () => undefined;
+    });
+    savedLocally();
+  } catch (error) { saveFailed(error); }
+}
 async function save(value: Saved, restoreId?: string, copies: SnapshotBackup[] = []): Promise<void> {
   try {
     const db = await store();
-    await transaction(db, "readwrite", records => {
+    blockStore = await transaction(db, "readwrite", records => {
       appendCopies(records, copies)
-      records.put(value, "current");
+      const divided = putState(records, value, committedImages.get(value.bytes));
       if (restoreId) records.put([...committedRestores, restoreId], commitsKey);
-      return () => undefined;
+      return () => divided;
     });
-    rememberStore();
+    savedLocally();
     if (restoreId) committedRestores.add(restoreId);
-    if (status.localSaveError && !journalError && !draftSaveErrors.size && !journal?.hasVolatileDrafts()) report({ localSaveError: undefined });
-  } catch (error) {
-    report({ localSaveError: `保存到本机失败，本次修改尚未保存。${error instanceof Error ? error.message : ""}` });
-    throw error;
-  }
+  } catch (error) { saveFailed(error); }
 }
 const locked = <T>(fn: () => Promise<T>) => {
   if (!navigator.locks) return Promise.reject(new Error("此浏览器不支持安全的离线存储，请使用新版浏览器并通过 HTTPS 访问。"));
@@ -410,6 +445,14 @@ export async function localRequest<T>(path: string, method = "GET", body?: unkno
   try {
     await flushAllNodeDrafts();
     const result = await locked(async () => {
+      assertActive();
+      const stored = blockStore ? await runDatabase("storedMutation", currentStore, { method, path, body }) : undefined;
+      if (stored?.update) {
+        acceptStoreRead(stored.commits);
+        await saveUpdate(stored.update);
+        changed();
+        return stored.result as T;
+      }
       const state = await read();
       if (!state) throw new Error("首次使用需要联网并登录，完成数据下载后即可离线编辑。");
       const write = await runDatabase("write", state.bytes, method, path, body);

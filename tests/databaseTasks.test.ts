@@ -152,3 +152,42 @@ it("reuses only exact committed read copies and falls back for detached or old s
     openStore.mockRestore()
   }
 })
+
+it("uses only committed block generations for repeated drafts, stale writes and pending counts", async () => {
+  const { a, b, base, bytes } = await fixture()
+  const { blockSize } = await import("../src/web/databaseBlocks")
+  const head = { format: "sqlite-blocks-v1", metadata: "m", generation: "first", length: bytes.length,
+    versions: Array(Math.ceil(bytes.length / blockSize)).fill("first"), schemaVersion: SCHEMA_VERSION }
+  const state = { base, bytes, revision: "same", schemaVersion: SCHEMA_VERSION }
+  const records = { head, state, commits: [] }
+  const open = vi.spyOn(storage, "openStore").mockResolvedValue({ close() {} } as IDBDatabase)
+  const read = vi.spyOn(storage, "readRecords").mockImplementation(async () => structuredClone(records))
+  const name = "incremental"
+  const save = (nodeId: string, expected: string, value: string) => databaseTasks.storedMutation(name, {
+    draft: { owner: "tab", id: "draft", field: "title", version: "v", updatedAt: "now", nodeId, expected, value }
+  })
+  const commit = async (id: string, before: string, after: string) => {
+    const update = (await save(id, before, after))!.update!
+    const next = new Uint8Array(update.head.length)
+    next.set(state.bytes.subarray(0, next.length))
+    for (const { index, bytes } of update.blocks) next.set(bytes, index * blockSize)
+    state.bytes = next
+    records.head = update.head
+    expect((await databaseTasks.storedStatus(name))?.pending).toBe(await databaseTasks.status(next, base, false))
+  }
+  try {
+    // Simulate a quota error by dropping a prepared update.
+    expect((await save(a.id, "First", "Never committed"))?.update).toBeDefined()
+    expect((await databaseTasks.storedRead(name, [`/api/nodes/${a.id}`]))?.results[0])
+      .toMatchObject({ ok: true, value: { title: "First" } })
+    await commit(a.id, "First", "One")
+    await commit(a.id, "One", "Two")
+    expect(await save(a.id, "One", "Stale")).toMatchObject({ conflict: "Two" })
+    await commit(b.id, "Second", "Three")
+    await commit(b.id, "Three", "Four")
+    expect((await databaseTasks.storedSync(name))?.changes).toHaveLength(2)
+  } finally {
+    open.mockRestore()
+    read.mockRestore()
+  }
+})

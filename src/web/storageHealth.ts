@@ -1,3 +1,4 @@
+import { parseHead, readBlocks, type Head } from "./databaseBlocks";
 export const defaultStore = "openoutliner-offline-v1";
 export const activeKey = "openoutliner-active-store";
 export const commitsKey = "committed-restores";
@@ -67,7 +68,7 @@ export function openStore(name: string, options: { onClosed?: () => void; existi
 
 // Resolve only after commit. A timeout must not leave a late write running.
 export function transaction<T>(db: IDBDatabase, mode: IDBTransactionMode,
-    run: (records: IDBObjectStore) => () => T): Promise<T> {
+    run: (records: IDBObjectStore, abort: (error: unknown) => void) => () => T): Promise<T> {
   return new Promise<T>((resolve, reject) => {
     const tx = db.transaction("state", mode);
     const abort = (error: unknown) => {
@@ -82,7 +83,7 @@ export function transaction<T>(db: IDBDatabase, mode: IDBTransactionMode,
       try { resolve(result()); } catch (error) { reject(error); }
     };
     tx.onabort = () => { clearTimeout(timer); reject(tx.error ?? new Error("本机事务中止")); };
-    try { result = run(tx.objectStore("state")); } catch (error) { abort(error); }
+    try { result = run(tx.objectStore("state"), abort); } catch (error) { abort(error); }
   }).catch(error => {
     // Keep application exceptions intact for callers coordinating mutation rollback.
     if (error instanceof Error && !(error instanceof DOMException)) throw error;
@@ -90,10 +91,25 @@ export function transaction<T>(db: IDBDatabase, mode: IDBTransactionMode,
   });
 }
 
-export function readRecords<T>(db: IDBDatabase) {
-  return transaction(db, "readonly", records => {
+export function readRecords<T>(db: IDBDatabase, options?: {
+  imageOnly?: boolean;
+  knownGeneration?: string;
+  cached?: (head: Head) => Uint8Array | undefined;
+}) {
+  return transaction(db, "readonly", (records, abort) => {
     const current = records.get("current");
     const commits = records.get(commitsKey);
-    return () => ({ state: current.result as T | undefined, commits: Array.isArray(commits.result) ? commits.result as string[] : [] });
+    let head: Head | undefined;
+    let image: ReturnType<typeof readBlocks> | undefined;
+    current.onsuccess = () => {
+      try {
+        head = parseHead(current.result);
+        if (head && head.generation !== options?.knownGeneration) {
+          image = readBlocks(records, head, !!options?.imageOnly, options?.cached?.(head));
+        }
+      } catch (error) { abort(error); }
+    };
+    return () => ({ state: (head ? image?.() : current.result) as T | undefined, head,
+      commits: Array.isArray(commits.result) ? commits.result as string[] : [] });
   });
 }

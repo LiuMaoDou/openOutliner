@@ -1,12 +1,13 @@
 import { OutlinerService } from "../backend/services/outliner.js"
 import { dispatch } from "../backend/shared/dispatch.js"
-import { applySnapshotChanges, changesBetween, countPendingChanges, mergeChanges, replaceSnapshot, snapshot, validateTrees,
-  type Change, type Snapshot } from "../backend/shared/sync.js"
+import { applySnapshotChanges, changesBetween, countPendingChanges, equal, mergeChanges, replaceSnapshot, snapshot, validateTrees,
+  type Change, type Row, type Snapshot } from "../backend/shared/sync.js"
 import { decodeEnvelope, type SyncEnvelope } from "../backend/shared/syncProtocol.js"
 import { incomingRemovalConflicts } from "../backend/shared/syncSafety.js"
 import { draftPatch, type EditorDraft } from "./editorDrafts"
 import { checkLocal, openLocal } from "./localDatabase"
 import { needsStoredUpgrade, type StoredState } from "../backend/shared/storedState.js"
+import { diffBlocks, type Head } from "./databaseBlocks"
 import { openStore, readRecords, StorageFailure } from "./storageHealth"
 
 export function digestSnapshot(value: string) {
@@ -17,6 +18,8 @@ async function digestBytes(bytes: Uint8Array<ArrayBuffer>): Promise<string> {
   const digest = await crypto.subtle.digest("SHA-256", bytes)
   return Array.from(new Uint8Array(digest), byte => byte.toString(16).padStart(2, "0")).join("")
 }
+
+const imageLimit = 16 * 1024 * 1024
 
 type Local = Awaited<ReturnType<typeof openLocal>>
 async function withDatabase<T>(bytes: Uint8Array | undefined, run: (local: Local) => T) {
@@ -32,7 +35,33 @@ async function unpack(base: Baseline) {
   return base instanceof Blob ? JSON.parse(await base.text()) as Snapshot : base
 }
 
-async function readActiveStore(name: string) {
+// Speculative exports are reusable only after IndexedDB confirms the exact
+// generation under the lock. Never pin a large image or a baseline snapshot.
+let image: { name: string; generation: string; data: Uint8Array | WeakRef<Uint8Array> } | undefined
+let imageTimer: ReturnType<typeof setTimeout> | undefined
+function forgetImage() { image = undefined }
+function rememberImage(name: string, head: Head, bytes: Uint8Array) {
+  clearTimeout(imageTimer)
+  // Large exports can serve an immediate history refresh, but remain
+  // collectible as soon as the operation ends, even during a typing burst.
+  const data = bytes.length <= imageLimit ? bytes : typeof WeakRef === "function" ? new WeakRef(bytes) : undefined
+  image = data && { name, generation: head.generation, data }
+  imageTimer = setTimeout(forgetImage, 1500)
+}
+function cachedImage(name: string, head: Head) {
+  if (image?.name !== name || image.generation !== head.generation) return
+  return image.data instanceof Uint8Array ? image.data : image.data.deref()
+}
+
+// A field PATCH changes only one synchronized row. Retain at most one
+// baseline row for the status indicator. Sync still compares full snapshots.
+function smallRow(row?: Row) {
+  return !row || Object.values(row).every(value => typeof value !== "string" || value.length <= 64 * 1024)
+}
+let editTimer: ReturnType<typeof setTimeout> | undefined
+let edited: { generation: string; id: string; row: Row; summary?: { base?: Row; others: number; pending: number } } | undefined
+
+async function readActiveStore(name: string, mode: "full" | "image" | "status" = "full") {
   // Only inspect an already initialized store, under the caller's data lock.
   // Restricted worker storage, recovery and schema upgrades use the normal
   // checked page path. Never write or retain the IndexedDB connection.
@@ -40,9 +69,18 @@ async function readActiveStore(name: string) {
   try {
     const db = await openStore(name, { existingOnly: true })
     try {
-      const { state, commits } = await readRecords<StoredState & { detached?: boolean }>(db)
+      const edit = edited
+      const { state, commits, head } = await readRecords<StoredState & { detached?: boolean }>(db, {
+        imageOnly: mode === "image",
+        knownGeneration: mode === "status" && edit?.summary ? edit.generation : undefined,
+        cached: h => cachedImage(name, h)
+      })
+      if (head && !state && edit?.generation === head.generation && edit.summary && !needsStoredUpgrade(head)) {
+        return { state, commits, head, edit }
+      }
       if (state?.bytes && !state.conflict && !state.detached && !needsStoredUpgrade(state)) {
-        return { state, commits }
+        if (head && mode !== "full") rememberImage(name, head, state.bytes)
+        return { state, commits, head, edit: edit && edit.generation === head?.generation ? edit : undefined }
       }
     } finally { db.close() }
   } catch { /* Let the page diagnose storage failures or retry on its connection. */ }
@@ -54,7 +92,7 @@ async function readActiveStore(name: string) {
 // reads IndexedDB under the data lock, including after a request in flight.
 let cleanPair: string | undefined
 async function pairKey(state: Pick<StoredState, "bytes">, serializedBase: string) {
-  if (!(state.bytes.buffer instanceof ArrayBuffer) || state.bytes.byteLength > 16 * 1024 * 1024 ||
+  if (!(state.bytes.buffer instanceof ArrayBuffer) || state.bytes.byteLength > imageLimit ||
       serializedBase.length > 8 * 1024 * 1024) return
   try {
     const bytes = new Uint8Array(state.bytes.buffer, state.bytes.byteOffset, state.bytes.byteLength)
@@ -81,9 +119,14 @@ function releaseReader() {
   reader = undefined
 }
 
-async function queryStored<T>(name: string, bytes: Uint8Array, query: (local: Local) => T) {
-  let digest: string | undefined
-  if (bytes.buffer instanceof ArrayBuffer && bytes.byteLength <= 16 * 1024 * 1024) {
+function keepReader(name: string, digest: string, local: Local) {
+  local.sql.exec("PRAGMA foreign_keys = ON; PRAGMA query_only = ON")
+  reader = { name, digest, local, timer: setTimeout(releaseReader, 1500) }
+}
+
+async function queryStored<T>(name: string, bytes: Uint8Array, query: (local: Local) => T, head?: Head) {
+  let digest = bytes.length <= imageLimit ? head?.generation : undefined
+  if (!digest && bytes.buffer instanceof ArrayBuffer && bytes.byteLength <= imageLimit) {
     try {
       digest = await digestBytes(new Uint8Array(bytes.buffer, bytes.byteOffset, bytes.byteLength))
     } catch { /* An unavailable digest only disables reuse. */ }
@@ -93,32 +136,69 @@ async function queryStored<T>(name: string, bytes: Uint8Array, query: (local: Lo
   releaseReader()
   const local = await openLocal(bytes)
   try {
-    local.sql.exec("PRAGMA query_only = ON")
-    const results = query(local)
-    reader = { name, digest, local, timer: setTimeout(releaseReader, 1500) }
-    return results
+    keepReader(name, digest, local)
+    return query(local)
   } catch (error) {
-    local.db.close()
+    if (reader) releaseReader()
+    else local.db.close()
     throw error
   }
 }
 
+// Take exclusive ownership of an exact, committed copy. Remove it from
+// the read cache before making any change, even if dispatch later throws.
+async function takeWriter(name: string, head: Head, bytes: Uint8Array) {
+  if (reader?.name === name && reader.digest === head.generation) {
+    clearTimeout(reader.timer)
+    const { local } = reader
+    reader = undefined
+    try {
+      local.sql.exec("PRAGMA query_only = OFF")
+      return local
+    } catch (error) {
+      local.db.close()
+      throw error
+    }
+  }
+  releaseReader()
+  return openLocal(bytes)
+}
+
+function editDraft({ db, sql }: Local, { nodeId, field, expected, value }: EditorDraft) {
+  const service = new OutlinerService(sql)
+  let current: string | null = null
+  try { current = service.getNode(nodeId)[field] ?? "" } catch { /* Deleted node */ }
+  if (current === null || (current !== expected && current !== value)) return { conflict: current }
+  if (current === value) return {}
+  dispatch(service, "PATCH", `/api/nodes/${nodeId}`, draftPatch(field, value))
+  cleanPair = undefined
+  return { bytes: db.export() }
+}
+
+type Mutation = { draft: EditorDraft } | { method: string; path: string; body: unknown }
+
 // Only the caller can commit a write or acknowledge a draft.
 export const databaseTasks = {
   async storedStatus(name: string) {
-    const records = await readActiveStore(name)
+    const records = await readActiveStore(name, "status")
     if (!records) return
-    const { state, commits } = records
+    const { state, commits, edit } = records
+    if (edit?.summary) return { commits, pending: edit.summary.pending }
+    if (!state) return
     const cached = cleanPair
     if (cached && await pairKey(state, JSON.stringify(state.base)) === cached) {
       return { commits, pending: 0 }
     }
-    const pending = await queryStored(name, state.bytes, ({ sql }) => countPendingChanges(sql, state.base))
+    const pending = await queryStored(name, state.bytes, ({ sql }) => countPendingChanges(sql, state.base), records.head)
+    if (edit) {
+      const base = state.base.nodes.find(row => row.id === edit.id)
+      if (smallRow(base)) edit.summary = { base, pending, others: pending - Number(!equal(base, edit.row)) }
+    }
     return { commits, pending }
   },
   async storedSync(name: string) {
     const records = await readActiveStore(name)
-    if (!records) return
+    if (!records?.state) return
     const { state, commits } = records
     const serialized = JSON.stringify(state.base)
     const key = await pairKey(state, serialized)
@@ -133,10 +213,10 @@ export const databaseTasks = {
     return withDatabase(bytes, local => queryPaths(local, paths))
   },
   async storedRead(name: string, paths: string[]) {
-    const records = await readActiveStore(name)
-    if (!records) return
+    const records = await readActiveStore(name, "image")
+    if (!records?.state) return
     const { state, commits } = records
-    return { commits, results: await queryStored(name, state.bytes, local => queryPaths(local, paths)) }
+    return { commits, results: await queryStored(name, state.bytes, local => queryPaths(local, paths), records.head) }
   },
   write(bytes: Uint8Array, method: string, path: string, body: unknown) {
     return withDatabase(bytes, ({ db, sql }) => {
@@ -145,17 +225,44 @@ export const databaseTasks = {
       return { bytes: db.export(), result }
     })
   },
-  draft(bytes: Uint8Array, { nodeId, field, expected, value }: EditorDraft) {
-    return withDatabase(bytes, ({ db, sql }) => {
-      const service = new OutlinerService(sql)
-      let current: string | null = null
-      try { current = service.getNode(nodeId)[field] ?? "" } catch { /* Deleted node */ }
-      if (current === null || (current !== expected && current !== value)) return { conflict: current }
-      if (current === value) return {}
-      dispatch(service, "PATCH", `/api/nodes/${nodeId}`, draftPatch(field, value))
-      cleanPair = undefined
-      return { bytes: db.export() }
-    })
+  draft(bytes: Uint8Array, draft: EditorDraft) {
+    return withDatabase(bytes, local => editDraft(local, draft))
+  },
+  async storedMutation(name: string, mutation: Mutation) {
+    const records = await readActiveStore(name, "image")
+    if (!records?.head || !records.state) return
+    const { head, state: { bytes }, commits } = records
+    const local = await takeWriter(name, head, bytes)
+    try {
+      let next: Uint8Array
+      let result: unknown
+      if ("draft" in mutation) {
+        const saved = editDraft(local, mutation.draft)
+        if (!saved.bytes) return { commits, conflict: saved.conflict }
+        next = saved.bytes
+      } else {
+        result = dispatch(new OutlinerService(local.sql), mutation.method, mutation.path, mutation.body)
+        cleanPair = undefined
+        next = local.db.export()
+      }
+      const update = diffBlocks(head, bytes, next)
+      rememberImage(name, update.head, next)
+      if ("draft" in mutation) {
+        const id = mutation.draft.nodeId
+        const row = local.sql.prepare("SELECT * FROM nodes WHERE id = ?").get(id) as Row
+        clearTimeout(editTimer)
+        editTimer = setTimeout(() => { edited = undefined }, 5000)
+        const previous = edited?.generation === head.generation && edited.id === id ? edited.summary : undefined
+        edited = smallRow(row) ? { generation: update.head.generation, id, row, summary: previous &&
+          { ...previous, pending: previous.others + Number(!equal(previous.base, row)) } } : undefined
+      } else edited = undefined
+      // export() reopens SQLite, so restore both connection pragmas. A
+      // failed page commit leaves this generation unreachable.
+      if (next.length <= imageLimit) keepReader(name, update.head.generation, local)
+      return { commits, update, result }
+    } finally {
+      if (reader?.local !== local) local.db.close()
+    }
   },
   async status(bytes: Uint8Array, base: Snapshot, check: boolean) {
     if (!check) return withDatabase(bytes, ({ sql }) => countPendingChanges(sql, base))
@@ -170,7 +277,7 @@ export const databaseTasks = {
     })
     // A verified clean startup need not repeat the full comparison at the
     // first sync. The next read still checks both byte and baseline digests.
-    if (!pending && typeof window === "undefined" && bytes.byteLength <= 16 * 1024 * 1024) {
+    if (!pending && typeof window === "undefined" && bytes.byteLength <= imageLimit) {
       cleanPair = await pairKey({ bytes }, JSON.stringify(base))
     }
     return pending
