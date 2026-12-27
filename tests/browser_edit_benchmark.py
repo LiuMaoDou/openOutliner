@@ -4,6 +4,7 @@ python tests/browser_edit_benchmark.py 10000 12
 
 Uses generated notes in an isolated loopback server. Block background sync
 during timing to isolate the local commit. No timing thresholds in CI.
+Set OO_COUNT_RENDERS=1 for a separate React 19 render regression check.
 """
 import json
 import os
@@ -26,6 +27,29 @@ def measure(browser, base, mobile, repeats):
         page = context.new_page()
         cdp = context.new_cdp_session(page)
         cdp.send('Emulation.setCPUThrottlingRate', {'rate': 2 if mobile else 1})
+        if os.getenv("OO_COUNT_RENDERS"):
+            # Count React commits with actual work in row editors. Keep instrumentation
+            # off during timed runs, since walking the fiber tree affects latency.
+            page.add_init_script('''window.__REACT_DEVTOOLS_GLOBAL_HOOK__ = {
+              supportsFiber: true, inject: () => 1,
+              onCommitFiberUnmount() {},
+              onCommitFiberRoot(_, root) {
+                if (!window.sample?.target) return
+                const stack = [root.current]
+                while (stack.length) {
+                  const fiber = stack.pop()
+                  if (fiber.child && fiber.child !== fiber.alternate?.child) stack.push(fiber.child)
+                  if (fiber.sibling) stack.push(fiber.sibling)
+                  const props = fiber.memoizedProps
+                  if (fiber.flags & 1 && props?.node && 'selectionPosition' in props) {
+                    if (props.node.id === sample.target) sample.edited++
+                    // Changes in wrapping can mount new rows at a viewport edge.
+                    else if (!fiber.alternate) sample.mounted++
+                    else sample.unrelated++
+                  }
+                }
+              }
+            }''')
         page.goto(base)
         title = page.locator('.nodeRow .nodeTitle').nth(2)
         title.wait_for(state='attached', timeout=60000)
@@ -65,10 +89,14 @@ def measure(browser, base, mobile, repeats):
             }
             return post.call(this, message, ...rest)
           }
+          addEventListener('blur', e => {
+            if (e.target.matches?.('.nodeTitle')) sample.blur = performance.now()
+          }, true)
           addEventListener('input', () => { sample.last = performance.now() }, true)
           addEventListener('input', () => sample.inputs.push(performance.now() - sample.last))
           addEventListener('outliner-draft-saved', e => {
             sample.savedMs = performance.now() - sample.last
+            sample.blurToSaveMs = performance.now() - sample.blur
             sample.value = e.detail.value
           })
         }""")
@@ -83,18 +111,28 @@ def measure(browser, base, mobile, repeats):
         for _ in range(repeats):
             page.evaluate('window.sample = {inputs: [], sqliteBytes: 0}')
             title.evaluate('(el) => {el.focus(); el.setSelectionRange(el.value.length, el.value.length)}')
+            if os.getenv("OO_COUNT_RENDERS"):
+                page.wait_for_timeout(100)
+                title.evaluate("""el => Object.assign(sample, {
+                  target: el.closest('.nodeRow').dataset.nodeId, edited: 0, unrelated: 0, mounted: 0
+                })""")
             for char in '连续输入数学笔记':
                 page.keyboard.insert_text(char)
             title.blur()
             page.wait_for_function('sample.statusMs > 0', timeout=30000)
             peak = max(peak, heap())
+            if os.getenv("OO_COUNT_RENDERS"):
+                page.wait_for_timeout(100)
             sample = page.evaluate('sample')
             assert sample['value'] == title.input_value() and len(sample['inputs']) == 8
+            if os.getenv("OO_COUNT_RENDERS"):
+                assert sample['edited'] >= 8 and sample['unrelated'] == 0, sample
             samples.append(sample)
             page.evaluate("navigator.locks.request('openoutliner-data', () => {})")
             page.wait_for_timeout(80)
         metrics = {key: round(statistics.median(s[key] for s in samples), 2)
-                   for key in ['sqliteBytes', 'savedMs', 'statusMs', 'mutationMs', 'beforeWorkerMs'] if key in samples[0]}
+                   for key in ['sqliteBytes', 'savedMs', 'blurToSaveMs', 'statusMs', 'mutationMs',
+                               'beforeWorkerMs', 'edited', 'unrelated', 'mounted'] if key in samples[0]}
         # Sampled main isolate only. Excludes Worker/WASM, GPU and browser memory.
         print(json.dumps(dict(mobile=mobile, repeats=repeats, **metrics,
                               opfsCommits=sum(s.get('engine') == 'opfs' for s in samples),

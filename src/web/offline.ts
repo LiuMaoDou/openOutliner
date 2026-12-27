@@ -211,7 +211,10 @@ export async function flushNodeDraft(nodeId: string, field: DraftField): Promise
     }
     journal.acknowledge(draft);
     draftSaveErrors.delete(key);
-    if (!draftSaveErrors.size && !journal.hasVolatileDrafts()) { journalError = undefined; report({ localSaveError: undefined }); }
+    if (!draftSaveErrors.size && !journal.hasVolatileDrafts()) {
+      journalError = undefined;
+      if (status.localSaveError !== undefined) report({ localSaveError: undefined });
+    }
     window.dispatchEvent(new CustomEvent("outliner-draft-saved", { detail: { nodeId, field, value: draft.value } }));
     // History and reminders can now read the same committed database.
     if (didSave) changed();

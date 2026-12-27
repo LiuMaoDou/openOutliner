@@ -5,7 +5,7 @@ import ReactMarkdown from "react-markdown";
 import { createPortal, flushSync } from "react-dom";
 import rehypeSanitize from "rehype-sanitize";
 import remarkGfm from "remark-gfm";
-import { memo, useCallback, useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type MouseEvent, type PointerEvent } from "react";
+import { memo, useMemo, useCallback, useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type MouseEvent, type PointerEvent } from "react";
 import type { Tag } from "./api";
 import type { FlatNodeData } from "./flatTree";
 import { clearTitleNativeSelection } from "./selectionOwnership";
@@ -76,60 +76,7 @@ const TitleContent = memo(function TitleContent({ previewTitle }: { previewTitle
   );
 });
 
-export function NodeRow({
-  node,
-  depth,
-  selected,
-  selectionPosition,
-  active,
-  canDrag,
-  dragging,
-  dropPlacement,
-  registerInput,
-  onMouseSelect,
-  onFocusSelect,
-  onContextSelect,
-  onBlurFocus,
-  onCompositionChange,
-  onSelectionStart,
-  onTitleRangeSelect,
-  onPatchLocal,
-  onCacheTitle,
-  onCommit,
-  onToggle,
-  onCreateAfter,
-  onCreateBefore,
-  onIndent,
-  onOutdent,
-  onFocusPrevious,
-  onFocusNext,
-  onMoveStart,
-  onOpenKnowledge,
-  knowledgeCollapsed,
-  onToggleKnowledge,
-  onTagClick,
-  onTagRemove,
-  tagCatalog,
-  onTagAdd,
-  onTagError,
-  onConvertToWorkspace,
-  onSplitLines,
-  onSetDivider,
-  onTranslate,
-  selectionActions,
-  isTranslating,
-  onCopy,
-  onComplete,
-  onDelete
-}: {
-  node: FlatNodeData;
-  depth: number;
-  selected: boolean;
-  selectionPosition: NodeSelectionPosition | null;
-  active: boolean;
-  canDrag: boolean;
-  dragging: boolean;
-  dropPlacement: DropPlacement | null;
+interface RowEvents {
   registerInput: (element: HTMLTextAreaElement | null) => void;
   onMouseSelect: (event: MouseEvent<HTMLElement>) => boolean;
   onFocusSelect: () => void;
@@ -150,23 +97,94 @@ export function NodeRow({
   onFocusNext: () => void;
   onMoveStart: (event: PointerEvent<HTMLButtonElement>, onTap?: () => void) => void;
   onOpenKnowledge: (title: string) => void
-  knowledgeCollapsed: boolean
   onToggleKnowledge: () => void
   onTagClick: (tag: Tag) => void;
   onTagRemove: (tag: Tag) => void;
-  tagCatalog: Tag[];
   onTagAdd: (name: string) => Promise<void>;
   onTagError: (error: unknown) => void;
   onConvertToWorkspace: (title: string) => void;
   onSplitLines: () => Promise<void>;
   onSetDivider: (enabled: boolean) => Promise<void>;
   onTranslate: (title: string) => Promise<void>;
-  selectionActions?: OutlineSelectionActions;
-  isTranslating: boolean;
   onCopy: () => Promise<void>;
   onComplete: () => Promise<void>;
   onDelete: () => Promise<void>;
+}
+
+type RowActions = {
+  [K in keyof RowEvents]: (node: FlatNodeData, ...args: Parameters<RowEvents[K]>) => ReturnType<RowEvents[K]>
+}
+
+// Share one dispatcher across the list. Publish callbacks only after commit
+// so a suspended render cannot leak its selection or workspace into events.
+export function useRowActions(actions: RowActions) {
+  const latest = useRef(actions);
+  useLayoutEffect(() => { latest.current = actions; });
+  return useCallback((node: FlatNodeData): RowEvents => {
+    const bind = <K extends keyof RowEvents>(key: K) =>
+      (...args: Parameters<RowEvents[K]>) => latest.current[key](node, ...args);
+    return {
+      registerInput: bind("registerInput"),
+      onMouseSelect: bind("onMouseSelect"),
+      onFocusSelect: bind("onFocusSelect"),
+      onContextSelect: bind("onContextSelect"),
+      onBlurFocus: bind("onBlurFocus"),
+      onCompositionChange: bind("onCompositionChange"),
+      onSelectionStart: bind("onSelectionStart"),
+      onTitleRangeSelect: bind("onTitleRangeSelect"),
+      onPatchLocal: bind("onPatchLocal"),
+      onCacheTitle: bind("onCacheTitle"),
+      onCommit: bind("onCommit"),
+      onToggle: bind("onToggle"),
+      onCreateAfter: bind("onCreateAfter"),
+      onCreateBefore: bind("onCreateBefore"),
+      onIndent: bind("onIndent"),
+      onOutdent: bind("onOutdent"),
+      onFocusPrevious: bind("onFocusPrevious"),
+      onFocusNext: bind("onFocusNext"),
+      onMoveStart: bind("onMoveStart"),
+      onOpenKnowledge: bind("onOpenKnowledge"),
+      onToggleKnowledge: bind("onToggleKnowledge"),
+      onTagClick: bind("onTagClick"),
+      onTagRemove: bind("onTagRemove"),
+      onTagAdd: bind("onTagAdd"),
+      onTagError: bind("onTagError"),
+      onConvertToWorkspace: bind("onConvertToWorkspace"),
+      onSplitLines: bind("onSplitLines"),
+      onSetDivider: bind("onSetDivider"),
+      onTranslate: bind("onTranslate"),
+      onCopy: bind("onCopy"),
+      onComplete: bind("onComplete"),
+      onDelete: bind("onDelete")
+    };
+  }, []);
+}
+
+export const NodeRow = memo(function NodeRow({
+  node, depth, selected, selectionPosition, active, canDrag,
+  dragging, dropPlacement, knowledgeCollapsed, tagCatalog, selectionActions, isTranslating, bindActions
+}: {
+  node: FlatNodeData;
+  depth: number;
+  selected: boolean;
+  selectionPosition: NodeSelectionPosition | null;
+  active: boolean;
+  canDrag: boolean;
+  dragging: boolean;
+  dropPlacement: DropPlacement | null;
+  knowledgeCollapsed: boolean
+  tagCatalog: Tag[];
+  selectionActions?: OutlineSelectionActions;
+  isTranslating: boolean;
+  bindActions: (node: FlatNodeData) => RowEvents;
 }) {
+  const {
+    registerInput, onMouseSelect, onFocusSelect, onContextSelect, onBlurFocus, onCompositionChange,
+    onSelectionStart, onTitleRangeSelect, onPatchLocal, onCacheTitle, onCommit, onToggle, onCreateAfter,
+    onCreateBefore, onIndent, onOutdent, onFocusPrevious, onFocusNext, onMoveStart, onOpenKnowledge,
+    onToggleKnowledge, onTagClick, onTagRemove, onTagAdd, onTagError, onConvertToWorkspace,
+    onSplitLines, onSetDivider, onTranslate, onCopy, onComplete, onDelete
+  } = useMemo(() => bindActions(node), [bindActions, node]);
   const titleInputRef = useRef<HTMLTextAreaElement | null>(null);
   const inlineTagSelectionRef = useRef<{ value: string; start: number } | null>(null);
   const titleMeasureRef = useRef<HTMLDivElement | null>(null);
@@ -1112,5 +1130,4 @@ export function NodeRow({
       )}
     </div>
   );
-}
-
+});

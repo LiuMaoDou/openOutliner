@@ -64,6 +64,7 @@ import {
   moveNodes,
   getTopLevelNodeIds,
   getIndentTargetId,
+  getFlatNodeDepth,
   getNode,
   getParentId,
   getSiblingIndex,
@@ -75,7 +76,7 @@ import type { UpdateNodeInput } from "../backend/domain/types"
 import { draftPatch, type DraftField } from "./editorDrafts"
 import "./knowledge.css"
 import { clampPanelWidth, readStoredPanelWidth, storePanelWidth } from "./panelWidth"
-import { NodeRow } from "./NodeRow";
+import { NodeRow, useRowActions } from "./NodeRow";
 import { OverdueTasks, NodeNotes, TagResultRow, RecycleBinRow, SystemTagGroupRow, SystemTaggedNodeRow,
   buildSystemTagRows, systemTagRowKey } from "./OutlinePanels";
 import { NodeCompositionTracker, getNodeSelectionPosition, focusTitleInput, shouldHandleMultiSelectionTab,
@@ -92,17 +93,6 @@ const KnowledgeEditor = React.lazy(async () => ({
   default: (await import("./KnowledgeEditor")).KnowledgeEditor
 }));
 
-/** Compute depth in O(depth) by walking the parent chain. */
-function getNodeDepth(state: FlatTreeState, id: string): number {
-  let depth = 0;
-  let current = state.nodes[id];
-  while (current?.parentId && current.parentId !== state.rootId) {
-    depth++;
-    current = state.nodes[current.parentId];
-  }
-  return depth;
-}
-
 export function revealNodeInFlatTree(
   state: FlatTreeState,
   nodeId: string
@@ -117,8 +107,7 @@ export function revealNodeInFlatTree(
     const parent = getNode(next, parentId);
     if (!parent) break;
     if (parent.collapsed) {
-      if (next === state) next = { ...state, nodes: { ...state.nodes } };
-      next.nodes[parentId] = { ...parent, collapsed: false };
+      next = updateNode(next, parentId, { collapsed: false });
     }
     parentId = parent.parentId;
   }
@@ -464,7 +453,8 @@ export function App() {
       clearTitleNativeSelection(editor);
       editor.blur();
     }
-    setSelectedNodeIds(next);
+    setSelectedNodeIds(previous => previous.size === next.size && next.size <= 1 &&
+      (!next.size || previous.has(primaryId)) ? previous : next);
     setSelectedId(primaryId);
   }, []);
 
@@ -564,7 +554,8 @@ export function App() {
     }
     const next = await apiGet<OutlineHistoryState>(`/api/workspaces/${id}/history`);
     if (requestId !== outlineHistoryRequestRef.current || id !== workspaceIdRef.current) return;
-    setOutlineHistory(next);
+    setOutlineHistory(previous => previous.canUndo === next.canUndo && previous.canRedo === next.canRedo &&
+      previous.undoLabel === next.undoLabel && previous.redoLabel === next.redoLabel ? previous : next);
     if (next.undoLabel !== "Delete outline") setPendingDelete(null);
   }, []);
 
@@ -575,8 +566,10 @@ export function App() {
       const current = flatStateRef.current;
       if (!current || !hasNode(current, nodeId)) return;
       const next = updateNode(current, nodeId, draftPatch(field, readNodeDraft(nodeId, field) ?? value));
-      flatStateRef.current = next;
-      setFlatState(next);
+      if (next !== current) {
+        flatStateRef.current = next;
+        setFlatState(next);
+      }
       void loadOutlineHistory(workspaceIdRef.current).catch(toError(setError));
     };
     window.addEventListener("outliner-draft-saved", saved);
@@ -761,7 +754,9 @@ export function App() {
       const currentRequest = ++requestId;
       try {
         const nodes = await apiGet<OutlineNode[]>(`/api/due-reminders?cutoff=${dueReminderCutoff}`);
-        if (currentRequest === requestId) setAllDueReminderNodes(nodes);
+        if (currentRequest === requestId) {
+          setAllDueReminderNodes(previous => !previous.length && !nodes.length ? previous : nodes);
+        }
       } catch (error) {
         if (currentRequest === requestId) toError(setError)(error);
       }
@@ -815,7 +810,7 @@ export function App() {
     ? searchOutline(flatState, search)
     : visibleIds, [searchOutline, flatState, search, visibleIds]);
   const selectedOutlines = useMemo(() => selectedNodeIds.size > 1 && flatState
-    ? filteredNodes.flatMap(id => selectedNodeIds.has(id) && flatState.nodes[id] ? [flatState.nodes[id]] : [])
+    ? filteredNodes.flatMap(id => selectedNodeIds.has(id) && hasNode(flatState, id) ? [getNode(flatState, id)!] : [])
     : [], [selectedNodeIds, flatState, filteredNodes]);
   const selectionActions: OutlineSelectionActions | undefined = selectedNodeIds.size > 1 ? {
     canTranslate: selectedOutlines.some(node => splitOutlineTitle(node.title).text.trim()),
@@ -854,13 +849,13 @@ export function App() {
     : isTagFiltering
       ? filteredTagResults.length
       : filteredNodes.length;
-  const selectedIndex = selectedId
+  const selectedIndex = useMemo(() => selectedId
     ? isSystemTagsWorkspace
       ? -1
       : isTagFiltering
       ? filteredTagResults.findIndex(result => result.node.id === selectedId)
-      : filteredNodes.findIndex(id => id === selectedId)
-    : -1;
+      : filteredNodes.indexOf(selectedId)
+    : -1, [selectedId, isSystemTagsWorkspace, isTagFiltering, filteredTagResults, filteredNodes]);
   const getOutlineScrollElement = () => compactLayout ? contentGridRef.current : outlineSurfaceRef.current;
   const getItemKey = useCallback((index: number) => {
     if (isRecycleBinWorkspace) return filteredRecycleBinEntries[index]?.node.id ?? `recycle-bin-${index}`;
@@ -1080,7 +1075,7 @@ export function App() {
       current && currentTitle !== undefined ? updateNode(currentFlatState, current.id, { title: currentTitle }) : currentFlatState;
     const tempNode: FlatNodeData = {
       id: tempId,
-      workspaceId: currentFlatState.nodes[currentFlatState.rootId].workspaceId,
+      workspaceId: getNode(currentFlatState, currentFlatState.rootId)!.workspaceId,
       parentId,
       position,
       title,
@@ -1791,7 +1786,7 @@ export function App() {
       if (currentTarget.collapsed) workingState = updateNode(workingState, currentTarget.id, { collapsed: false });
     } else {
       parentId = currentTarget.parentId ?? before.rootId;
-      const remainingSiblings = before.nodes[parentId].childIds.filter(id => !movingIdSet.has(id));
+      const remainingSiblings = getNode(before, parentId)!.childIds.filter(id => !movingIdSet.has(id));
       const targetIndex = remainingSiblings.indexOf(currentTarget.id);
       if (targetIndex < 0) return;
       position = targetIndex + (placement === "after" ? 1 : 0);
@@ -1945,7 +1940,7 @@ export function App() {
 
   const translateOutline = async (id: string, source: string) => {
     const assertTitleUnchanged = () => {
-      const current = flatStateRef.current?.nodes[id];
+      const current = flatStateRef.current ? getNode(flatStateRef.current, id) : undefined;
       if (!current || editingNodeIdRef.current === id || (readNodeDraft(id, "title") ?? current.title) !== source) {
         throw new Error("An outline changed during translation. Select it again to retry.");
       }
@@ -1968,7 +1963,7 @@ export function App() {
     if (translatingRef.current || !state) return;
     const ids = getSelectedOutlineIds(clickedId);
     const titles = ids.flatMap(id => {
-      const source = id === clickedId ? clickedTitle : readNodeDraft(id, "title") ?? state.nodes[id]?.title ?? "";
+      const source = id === clickedId ? clickedTitle : readNodeDraft(id, "title") ?? getNode(state, id)?.title ?? "";
       return splitOutlineTitle(source).text.trim() ? [{ id, source }] : [];
     });
     if (!titles.length) return;
@@ -2248,6 +2243,94 @@ export function App() {
     await apiDelete(`/api/system/tags/${encodeURIComponent(name)}`);
     await Promise.all([loadTags(workspaceIdRef.current), loadSystemTagGroups()]);
   };
+
+  const bindActions = useRowActions({
+    registerInput: (node, element) => {
+      if (element) inputRefs.current.set(node.id, element);
+      else inputRefs.current.delete(node.id);
+    },
+    onMouseSelect: (node, event) => selectNodeWithMouse(node.id, event),
+    onFocusSelect: (node) => {
+      editingNodeIdRef.current = node.id;
+      setSingleSelectedId(node.id);
+    },
+    onContextSelect: (node) => {
+      if (!selectedNodeIdsRef.current.has(node.id)) setSingleSelectedId(node.id);
+    },
+    onBlurFocus: (node) => {
+      if (editingNodeIdRef.current === node.id) editingNodeIdRef.current = "";
+    },
+    onCompositionChange: (node, isComposing) => {
+      if (isComposing) nodeCompositionTracker.start(node.id);
+      else nodeCompositionTracker.finish(node.id);
+    },
+    onSelectionStart: (node, event) => startNodeSelection(node, event),
+    onTitleRangeSelect: (node, targetId) => {
+      if (!filteredNodes.includes(targetId)) return;
+      setNodeSelection(getNodeSelectionRange(filteredNodes, node.id, targetId), targetId, node.id);
+    },
+    onPatchLocal: (node, patch) => {
+      const current = flatStateRef.current;
+      if (!current) return;
+      const next = updateNode(current, node.id, patch);
+      if (current === next) return;
+      flatStateRef.current = next;
+      setFlatState(next);
+    },
+    onCacheTitle: (node, title) => {
+      if (node.id.startsWith("temp-") || reconcilingNodeIdsRef.current.has(node.id)) {
+        localNodeTitlesRef.current.set(node.id, title);
+        stageCreation(node.id, { title });
+      }
+    },
+    onCommit: (node, patch) => patchNode(node.id, patch).catch(toError(setError)),
+    onToggle: (node, patch) => {
+      setFlatState(s => {
+        if (!s) return s;
+        const next = updateNode(s, node.id, patch);
+        setVisibleIds(computeVisibleIds(next));
+        flatStateRef.current = next;
+        return next;
+      });
+      patchNode(node.id, patch).catch(toError(setError));
+    },
+    onCreateAfter: (node, title, currentTitle) =>
+      createSibling(node.id, "after", title, currentTitle).catch(toError(setError)),
+    onCreateBefore: (node, currentTitle) =>
+      createSibling(node.id, "before", "", currentTitle).catch(toError(setError)),
+    onIndent: (node) => indent(node).catch(toError(setError)),
+    onOutdent: (node) => outdent(node).catch(toError(setError)),
+    onFocusPrevious: (node) => focusRelative(node, -1),
+    onFocusNext: (node) => focusRelative(node, 1),
+    onMoveStart: (node, event, onTap) => startNodeDrag(node, event, onTap),
+    onToggleKnowledge: (node) => setCollapsedKnowledge(current => {
+      const next = new Set(current)
+      if (next.has(node.id)) next.delete(node.id)
+      else next.add(node.id)
+      return next
+    }),
+    onOpenKnowledge: (node, title) => setKnowledgeEditor({ id: node.id, title, answer: node.knowledge }),
+    onTagClick: (_node, tag) => loadTagResults(tag.name).catch(toError(setError)),
+    onTagRemove: (node, tag) => unlinkNodeTag(node.id, tag).catch(toError(setError)),
+    onTagAdd: (node, name) => addTag(node.id, name),
+    onTagError: (_node, error) => toError(setError)(error),
+    onConvertToWorkspace: (node, title) => setConvertWorkspaceCandidate({ id: node.id, title }),
+    onSplitLines: (node) => runOutlineSelectionAction(node.id, "/api/nodes/split-lines"),
+    onSetDivider: (node, enabled) => runOutlineSelectionAction(node.id, "/api/nodes/dividers", { enabled }),
+    onTranslate: (node, title) => translateSelectedOutlines(node.id, title),
+    onCopy: async (node) => {
+      const state = flatStateRef.current;
+      if (!state) return;
+      const titles = getSelectedOutlineIds(node.id).flatMap(id => {
+        const outline = getNode(state, id);
+        return outline ? [readNodeDraft(id, "title") ?? outline.title] : [];
+      });
+      await navigator.clipboard.writeText(titles.join("\n"));
+      showCopyNotice();
+    },
+    onComplete: (node) => deleteNodeOptimistically(node, "complete").catch(toError(setError)),
+    onDelete: (node) => deleteNodeOptimistically(node).catch(toError(setError))
+  });
 
   const renderWorkspaceItem = (workspace: Workspace, depth = 0): React.ReactNode => {
     const children = workspacesByParent.get(workspace.id) ?? [];
@@ -2852,7 +2935,7 @@ export function App() {
                     if (!nodeId) return null;
                     const node = flatState ? getNode(flatState, nodeId) : undefined;
                     if (!node) return null;
-                    const depth = flatState ? getNodeDepth(flatState, nodeId) : 0;
+                    const depth = flatState ? getFlatNodeDepth(flatState, nodeId) : 0;
                     const selectionPosition = getNodeSelectionPosition(
                       filteredNodes,
                       selectedNodeIds,
@@ -2868,96 +2951,11 @@ export function App() {
                         canDrag={!isTagFiltering && !isMovingToWorkspace}
                         dragging={draggingNodeIds.has(node.id)}
                         dropPlacement={dragState?.overId === node.id ? dragState.placement ?? null : null}
-                        registerInput={element => {
-                          if (element) inputRefs.current.set(node.id, element);
-                          else inputRefs.current.delete(node.id);
-                        }}
-                        onMouseSelect={event => selectNodeWithMouse(node.id, event)}
-                        onFocusSelect={() => {
-                          editingNodeIdRef.current = node.id;
-                          setSingleSelectedId(node.id);
-                        }}
-                        onContextSelect={() => {
-                          if (!selectedNodeIdsRef.current.has(node.id)) setSingleSelectedId(node.id);
-                        }}
-                        onBlurFocus={() => {
-                          if (editingNodeIdRef.current === node.id) editingNodeIdRef.current = "";
-                        }}
-                        onCompositionChange={isComposing => {
-                          if (isComposing) nodeCompositionTracker.start(node.id);
-                          else nodeCompositionTracker.finish(node.id);
-                        }}
-                        onSelectionStart={event => startNodeSelection(node, event)}
-                        onTitleRangeSelect={targetId => {
-                          if (!filteredNodes.includes(targetId)) return;
-                          setNodeSelection(getNodeSelectionRange(filteredNodes, node.id, targetId), targetId, node.id);
-                        }}
-                        onPatchLocal={patch => {
-                          const current = flatStateRef.current;
-                          if (!current) return;
-                          const next = updateNode(current, node.id, patch);
-                          flatStateRef.current = next;
-                          setFlatState(next);
-                        }}
-                        onCacheTitle={title => {
-                          if (node.id.startsWith("temp-") || reconcilingNodeIdsRef.current.has(node.id)) {
-                            localNodeTitlesRef.current.set(node.id, title);
-                            stageCreation(node.id, { title });
-                          }
-                        }}
-                        onCommit={patch => patchNode(node.id, patch).catch(toError(setError))}
-                        onToggle={patch => {
-                          setFlatState(s => {
-                            if (!s) return s;
-                            const next = updateNode(s, node.id, patch);
-                            setVisibleIds(computeVisibleIds(next));
-                            flatStateRef.current = next;
-                            return next;
-                          });
-                          patchNode(node.id, patch).catch(toError(setError));
-                        }}
-                        onCreateAfter={(title, currentTitle) =>
-                          createSibling(node.id, "after", title, currentTitle).catch(toError(setError))
-                        }
-                        onCreateBefore={currentTitle =>
-                          createSibling(node.id, "before", "", currentTitle).catch(toError(setError))
-                        }
-                        onIndent={() => indent(node).catch(toError(setError))}
-                        onOutdent={() => outdent(node).catch(toError(setError))}
-                        onFocusPrevious={() => focusRelative(node, -1)}
-                        onFocusNext={() => focusRelative(node, 1)}
-                        onMoveStart={(event, onTap) => startNodeDrag(node, event, onTap)}
+                        bindActions={bindActions}
                         knowledgeCollapsed={collapsedKnowledge.has(node.id)}
-                        onToggleKnowledge={() => setCollapsedKnowledge(current => {
-                          const next = new Set(current)
-                          if (next.has(node.id)) next.delete(node.id)
-                          else next.add(node.id)
-                          return next
-                        })}
-                        onOpenKnowledge={title => setKnowledgeEditor({ id: node.id, title, answer: node.knowledge })}
-                        onTagClick={tag => loadTagResults(tag.name).catch(toError(setError))}
-                        onTagRemove={tag => unlinkNodeTag(node.id, tag).catch(toError(setError))}
                         tagCatalog={tags}
-                        onTagAdd={name => addTag(node.id, name)}
-                        onTagError={toError(setError)}
-                        onConvertToWorkspace={title => setConvertWorkspaceCandidate({ id: node.id, title })}
-                        onSplitLines={() => runOutlineSelectionAction(node.id, "/api/nodes/split-lines")}
-                        onSetDivider={enabled => runOutlineSelectionAction(node.id, "/api/nodes/dividers", { enabled })}
-                        onTranslate={title => translateSelectedOutlines(node.id, title)}
                         selectionActions={selectedNodeIds.has(node.id) ? selectionActions : undefined}
                         isTranslating={Boolean(translationProgress)}
-                        onCopy={async () => {
-                          const state = flatStateRef.current;
-                          if (!state) return;
-                          const titles = getSelectedOutlineIds(node.id).flatMap(id => {
-                            const outline = state.nodes[id];
-                            return outline ? [readNodeDraft(id, "title") ?? outline.title] : [];
-                          });
-                          await navigator.clipboard.writeText(titles.join("\n"));
-                          showCopyNotice();
-                        }}
-                        onComplete={() => deleteNodeOptimistically(node, "complete").catch(toError(setError))}
-                        onDelete={() => deleteNodeOptimistically(node).catch(toError(setError))}
                       />
                     );
                   }}
@@ -3123,16 +3121,13 @@ export function applyCachedNodeTitles(
 ): FlatTreeState {
   let next = state;
   for (const [id, title] of titles) {
-    const node = next.nodes[id];
-    if (!node || node.title === title) continue;
-    if (next === state) next = { ...state, nodes: { ...state.nodes } };
-    next.nodes[id] = { ...node, title };
+    next = updateNode(next, id, { title });
   }
   return next;
 }
 
 export function addOptimisticNodeTag(state: FlatTreeState, nodeId: string, tag: Tag): FlatTreeState {
-  const node = state.nodes[nodeId];
+  const node = getNode(state, nodeId);
   if (!node || node.tags.some(current => current.id === tag.id || current.name === tag.name)) return state;
   return updateNode(state, nodeId, {
     tags: [...node.tags, tag].sort((left, right) => left.name.localeCompare(right.name))
@@ -3145,7 +3140,7 @@ export function reconcileOptimisticNodeTag(
   optimisticTagId: string,
   savedTag: Tag
 ): FlatTreeState {
-  const node = state.nodes[nodeId];
+  const node = getNode(state, nodeId);
   if (!node) return state;
   const tags = node.tags.filter(tag => tag.id !== optimisticTagId && tag.id !== savedTag.id && tag.name !== savedTag.name);
   return updateNode(state, nodeId, {
@@ -3154,7 +3149,7 @@ export function reconcileOptimisticNodeTag(
 }
 
 export function removeOptimisticNodeTag(state: FlatTreeState, nodeId: string, tagId: string): FlatTreeState {
-  const node = state.nodes[nodeId];
+  const node = getNode(state, nodeId);
   if (!node || !node.tags.some(tag => tag.id === tagId)) return state;
   return updateNode(state, nodeId, { tags: node.tags.filter(tag => tag.id !== tagId) });
 }
