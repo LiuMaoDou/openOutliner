@@ -7,6 +7,10 @@ export function noteOutlineScroll() {
   quietAfter = performance.now() + quietMs
 }
 
+export function isOutlineScrolling() {
+  return performance.now() < quietAfter
+}
+
 export function waitForOutlineIdle(maxWaitMs = 800) {
   const now = performance.now()
   if (now >= quietAfter || document.hidden) return

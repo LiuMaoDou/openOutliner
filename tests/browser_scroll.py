@@ -1,6 +1,7 @@
 """Mobile and desktop scrolling benchmark. Run after npm run build with Python Playwright and Chromium.
 
     python tests/browser_scroll.py --slowdown 2 --runs 4
+    python tests/browser_scroll.py --formatted --jumps --slowdown 4 --runs 4
     python tests/browser_scroll.py --desktop --slowdown 1 --runs 4
 
 Use fresh browser contexts and a disposable loopback database. Compare the
@@ -53,7 +54,7 @@ def seed(base, database, formatted=False):
         db.close()
 
 
-def measure(browser, base, slowdown, sync_count, desktop=False):
+def measure(browser, base, slowdown, sync_count, desktop=False, jumps=False):
     viewport = {'width': 1440, 'height': 900} if desktop else {'width': 390, 'height': 800}
     selector = '.outlineSurface' if desktop else '.contentGrid'
     with browser.new_context(viewport=viewport, is_mobile=not desktop,
@@ -70,9 +71,22 @@ def measure(browser, base, slowdown, sync_count, desktop=False):
         session.send('Emulation.setCPUThrottlingRate', {'rate': slowdown})
         responses = []
         page.on('response', lambda r: responses.append(r.status) if '/api/sync?' in r.url else None)
-        frames, gaps, tasks, peak = page.evaluate("""([syncCount, selector]) => new Promise(resolve => {
+        frames, gaps, tasks, peak, mounts = page.evaluate("""([syncCount, selector, jumps]) => new Promise(resolve => {
           const surface = document.querySelector(selector)
           const frames = [], tasks = []
+          const mounts = {mounted_rows: 0, peak_batch: 0, native_editors: 0}
+          const changes = new MutationObserver(records => {
+            let batch = 0
+            for (const record of records) {
+              for (const row of record.addedNodes) {
+                batch++
+                if (row.querySelector('textarea.nodeTitle')) mounts.native_editors++
+              }
+            }
+            mounts.mounted_rows += batch
+            mounts.peak_batch = Math.max(mounts.peak_batch, batch)
+          })
+          changes.observe(surface.querySelector('.virtualOutlineList'), {childList: true})
           const observer = new PerformanceObserver(list => tasks.push(...list.getEntries()))
           observer.observe({type: 'longtask'})
           let start, previous, gaps = 0, syncs = 0, peak = 0
@@ -93,14 +107,18 @@ def measure(browser, base, slowdown, sync_count, desktop=False):
             if (elapsed >= 5200) {
               tasks.push(...observer.takeRecords())
               observer.disconnect()
-              resolve([frames, gaps, tasks.map(task => task.duration), peak])
+              changes.disconnect()
+              resolve([frames, gaps, tasks.map(task => task.duration), peak, mounts])
               return
             }
-            surface.scrollTop = 5800 * (1 - Math.abs(2 * elapsed / 5200 - 1))
+            // Alternate large jumps and short reversals before the buffer settles.
+            surface.scrollTop = jumps
+              ? [0, 5800, 5650, 12800, 4200, 4360, 2400, 0][Math.floor(elapsed / 325) % 8]
+              : 5800 * (1 - Math.abs(2 * elapsed / 5200 - 1))
             requestAnimationFrame(tick)
           }
           requestAnimationFrame(tick)
-        })""", [sync_count, selector])
+        })""", [sync_count, selector, jumps])
         page.evaluate("navigator.locks.request('openoutliner-sync', () => {})")
         assert not errors, errors
         assert peak > 4500, f"Expected real scrolling on {selector}, reached {peak}px"
@@ -109,10 +127,10 @@ def measure(browser, base, slowdown, sync_count, desktop=False):
                     p95_ms=round(sorted(frames)[int(len(frames) * .95)], 1),
                     p99_ms=round(sorted(frames)[int(len(frames) * .99)], 1),
                     worst_ms=round(max(frames), 1), over_100_ms=sum(round(ms, 1) > 100 for ms in frames),
-                    long_tasks=len(tasks), long_task_ms=round(sum(tasks), 1), uncovered_frames=gaps)
+                    long_tasks=len(tasks), long_task_ms=round(sum(tasks), 1), uncovered_frames=gaps, **mounts)
 
 
-def run(runs, slowdown, sync_count=3, desktop=False, formatted=False):
+def run(runs, slowdown, sync_count=3, desktop=False, formatted=False, jumps=False):
     with tempfile.TemporaryDirectory() as directory:
         with socket.socket() as probe:
             probe.bind(('127.0.0.1', 0))
@@ -135,7 +153,7 @@ def run(runs, slowdown, sync_count=3, desktop=False, formatted=False):
                 browser = playwright.chromium.launch(executable_path=os.getenv('OO_CHROMIUM_PATH'))
                 results = []
                 for _ in range(runs):
-                    results.append(measure(browser, base, slowdown, sync_count, desktop))
+                    results.append(measure(browser, base, slowdown, sync_count, desktop, jumps))
                     print(json.dumps(results[-1]), flush=True)
                 browser.close()
                 print('Median', json.dumps({k: median(r[k] for r in results) for k in results[0]}))
@@ -150,8 +168,9 @@ if __name__ == '__main__':
     parser.add_argument('--runs', type=int, default=4)
     parser.add_argument('--slowdown', type=float, default=2)
     parser.add_argument('--formatted', action='store_true', help='Include punctuation, links and mixed Markdown')
+    parser.add_argument('--jumps', action='store_true', help='Alternate distant jumps and short reversals')
     parser.add_argument('--no-sync', action='store_true', help='Skip the three online events for a scroll-only control')
     args = parser.parse_args()
     if args.runs < 1 or args.slowdown < 1:
         parser.error('runs and slowdown must be at least 1')
-    run(args.runs, args.slowdown, 0 if args.no_sync else 3, args.desktop, args.formatted)
+    run(args.runs, args.slowdown, 0 if args.no_sync else 3, args.desktop, args.formatted, args.jumps)

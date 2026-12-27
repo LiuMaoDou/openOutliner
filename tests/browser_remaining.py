@@ -206,6 +206,30 @@ def mobile_touch_check(browser, base):
         page.locator('.nodeTitlePreview').nth(4).tap()
         expect(page.locator('.nodeTitle').nth(4)).to_be_focused()
         expect(page.locator('.nodeTitleMeasure')).to_have_count(1)
+        # A new row must resolve a real editor on the first tap. Cross the
+        # window boundary during composition, then move into a deferred row.
+        editor = page.locator('textarea.nodeTitle:focus')
+        previous = editor.input_value()
+        editor.evaluate('el => el.setSelectionRange(el.value.length, el.value.length)')
+        page.evaluate('''() => {
+          window.savedMobile = false
+          window.addEventListener('outliner-draft-saved', event => {
+            if (event.detail.value.endsWith('数学')) window.savedMobile = true
+          })
+        }''')
+        cdp.send('Input.imeSetComposition', {'text': 'shuxue', 'selectionStart': 6, 'selectionEnd': 6})
+        surface.evaluate('el => el.scrollTop += 100')
+        cdp.send('Input.insertText', {'text': '数学'})
+        expect(editor).to_have_value(previous + '数学')
+        editor.press('ArrowDown')
+        expect(page.locator('.nodeTitle').nth(5)).to_be_focused()
+        page.wait_for_function('window.savedMobile', timeout=8000)
+        surface.evaluate('el => el.scrollTop = el.scrollHeight')
+        expect(first).to_have_count(0)
+        surface.evaluate('el => el.scrollTop = 0')
+        expect(first).to_be_in_viewport()
+        page.locator('.nodeTitle').nth(4).focus()
+        expect(editor).to_have_value(previous + '数学')
         page.locator('.mobileSidebarToggle').tap()
         page.locator('.syncIndicator').tap()
         expect(page.get_by_label('访问密码')).to_be_visible()

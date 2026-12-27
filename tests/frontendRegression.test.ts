@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { mobileRange } from "../src/web/VirtualOutlineList";
+import { mobileRange, planMobileWindow } from "../src/web/VirtualOutlineList";
 import { createOutlineSearch, computeVisibleIds, fromNestedTree, getFlatNodeDepth, getNode, hasNode, getSiblingIndex, isDescendant, moveNode, removeNodes, searchNodeIds, selectedNodeText, updateNode } from "../src/web/flatTree.js";
 import type { OutlineTreeNode } from "../src/web/api.js";
 import { getDueReminderCutoff, getDueReminderNodes } from "../src/web/dueTasks.js";
@@ -227,7 +227,38 @@ describe("large outline operations", () => {
 });
 
 describe("mobile virtual window", () => {
-  it("buffers rows in pairs without cutting off the first or last visible item", () => {
+  const plan = (first: number, last: number, count: number, previous?: { first: number; last: number }) => {
+    const indexes = mobileRange({ startIndex: first, endIndex: last, count, overscan: 20 })
+    return planMobileWindow({ first: indexes[0], last: indexes.at(-1)! }, { first, last }, previous)
+  }
+
+  it("covers jumps immediately and refills optional rows in bounded steps", () => {
+    let window = plan(500, 513, 1000, { first: 0, last: 40 })
+    expect(window).toEqual({ first: 496, last: 519, pending: true })
+    for (let i = 0; i < 3; i++) {
+      const next = plan(500, 513, 1000, window)
+      expect(window.first - next.first).toBe(4)
+      expect(next.last - window.last).toBe(4)
+      window = next
+    }
+    expect(window).toEqual({ first: 484, last: 531, pending: false })
+    const forward = plan(504, 517, 1000, window)
+    expect(plan(500, 513, 1000, forward)).toEqual(forward)
+  })
+
+  it("never schedules a stale index after a reversal, resize or deletion", () => {
+    let window = plan(400, 412, 500)
+    for (const [first, last, count] of [[410, 422, 500], [381, 396, 500], [2, 13, 14], [0, 0, 1]]) {
+      window = plan(first, last, count, window)
+      expect(window.first).toBeGreaterThanOrEqual(0)
+      expect(window.first).toBeLessThanOrEqual(first)
+      expect(window.last).toBeGreaterThanOrEqual(last)
+      expect(window.last).toBeLessThan(count)
+    }
+    expect(window.pending).toBe(false)
+  })
+
+  it("buffers rows in blocks without cutting off the first or last visible item", () => {
     const range = (startIndex: number, endIndex: number, count = 100) =>
       mobileRange({ startIndex, endIndex, count, overscan: 12 });
     expect(range(0, 2, 3)).toEqual([0, 1, 2]);

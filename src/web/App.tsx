@@ -5,7 +5,6 @@ import { Check, CircleHelp, CircleCheck, Calendar as CalendarIcon, CalendarDays,
   ChevronDown, ChevronLeft, ChevronRight, FolderTree, Inbox, Infinity as InfinityIcon, Languages,
   EyeOff, Monitor, Moon, PanelLeft, PanelRight, Plus, Search, Sun, Tags as TagsIcon, Trash2, Undo2, X } from "lucide-react";
 import { WorkspaceTreeIcon } from "./workspaceIcons";
-import { noteOutlineScroll } from "./scrollIdle";
 import { VirtualOutlineList, type OutlineListHandle } from "./VirtualOutlineList";
 import React, {
   useCallback,
@@ -309,14 +308,14 @@ export function App() {
   const editingNodeIdRef = useRef("");
   const nodeSelectionDragRef = useRef<NodeSelectionDrag | null>(null);
   const suppressSelectionClickRef = useRef(false);
-  const inputRefs = useRef(new Map<string, HTMLTextAreaElement>());
+  const inputRefs = useRef(new Map<string, () => HTMLTextAreaElement | null>());
   const resolvedTempNodeIdsRef = useRef(new Map<string, string>());
   const outlineSurfaceRef = useRef<HTMLDivElement | null>(null);
   const virtualListRef = useRef<HTMLDivElement | null>(null);
   const compactLayout = useMediaQuery("(max-width: 760px)");
   // At both phone breakpoints the fifth step reaches the CSS indentation
   // limit (64/14 or 42/10). Draw the sixth guide at that edge only once.
-  const guideLimit = useMediaQuery("(max-width: 640px)") ? 6 : Infinity;
+  const narrowLayout = useMediaQuery("(max-width: 640px)");
   const [listScrollMargin, setListScrollMargin] = useState(0);
   const contentGridRef = useRef<HTMLElement | null>(null);
   const panelResizeCleanupRef = useRef<(() => void) | null>(null);
@@ -885,15 +884,13 @@ export function App() {
     observer.observe(surface);
     const header = outlineSurfaceRef.current?.querySelector(".outlineHeader");
     if (header) observer.observe(header);
-    if (compactLayout) surface.addEventListener("scroll", noteOutlineScroll, { passive: true });
     return () => {
       observer.disconnect();
-      surface.removeEventListener("scroll", noteOutlineScroll);
     };
   }, [compactLayout, workspaceId, visibleItemCount > 0]);
 
   const focusWhenReady = useCallback((nodeId: string, selection?: TitleSelection, attempts = 0) => {
-    const input = inputRefs.current.get(nodeId);
+    const input = inputRefs.current.get(nodeId)?.();
     if (input) {
       focusTitleInput(input, selection);
       return;
@@ -904,7 +901,7 @@ export function App() {
   }, []);
 
   const focusLocatedNodeWhenReady = useCallback((nodeId: string, attempts = 0) => {
-    const input = inputRefs.current.get(nodeId);
+    const input = inputRefs.current.get(nodeId)?.();
     if (input) {
       focusTitleInput(input);
       input.scrollIntoView({ block: "center", inline: "nearest" });
@@ -1017,7 +1014,7 @@ export function App() {
     const workspace = workspaceIdRef.current, request = treeRequestRef.current;
     window.setTimeout(() => {
       if (workspace === workspaceIdRef.current && request === treeRequestRef.current && selectedIdRef.current === id) {
-        focusTitleInput(inputRefs.current.get(id));
+        focusTitleInput(inputRefs.current.get(id)?.());
       }
     }, 30);
   };
@@ -1174,7 +1171,7 @@ export function App() {
       const tempWasPrimary = selectedIdRef.current === tempId;
       const tempWasAnchor = selectionAnchorIdRef.current === tempId;
       const tempWasEditing = editingNodeIdRef.current === tempId;
-      const tempInput = inputRefs.current.get(tempId);
+      const tempInput = inputRefs.current.get(tempId)?.();
       const tempSelection = tempWasEditing && tempInput
         ? {
             start: tempInput.selectionStart ?? tempInput.value.length,
@@ -1520,7 +1517,7 @@ export function App() {
     const nextId = visibleIds[index + offset];
     if (nextId) {
       setSingleSelectedId(nextId);
-      focusTitleInput(inputRefs.current.get(nextId));
+      focusTitleInput(inputRefs.current.get(nextId)?.());
     }
   };
 
@@ -1891,7 +1888,7 @@ export function App() {
     setSingleSelectedId(nodeId);
     window.setTimeout(() => {
       if (revealed.index >= 0) outlineListRef.current?.centerItem(revealed.index);
-      window.setTimeout(() => focusTitleInput(inputRefs.current.get(nodeId)), 30);
+      window.setTimeout(() => focusTitleInput(inputRefs.current.get(nodeId)?.()), 30);
     }, 0);
   };
 
@@ -2255,8 +2252,8 @@ export function App() {
   };
 
   const bindActions = useRowActions({
-    registerInput: (node, element) => {
-      if (element) inputRefs.current.set(node.id, element);
+    registerInput: (node, getInput) => {
+      if (getInput) inputRefs.current.set(node.id, getInput);
       else inputRefs.current.delete(node.id);
     },
     onMouseSelect: (node, event) => selectNodeWithMouse(node.id, event),
@@ -2945,7 +2942,7 @@ export function App() {
                     if (!nodeId) return null;
                     const node = flatState ? getNode(flatState, nodeId) : undefined;
                     if (!node) return null;
-                    const depth = flatState ? getFlatNodeDepth(flatState, nodeId, guideLimit) : 0;
+                    const depth = flatState ? getFlatNodeDepth(flatState, nodeId, narrowLayout ? 6 : Infinity) : 0;
                     const selectionPosition = getNodeSelectionPosition(
                       filteredNodes,
                       selectedNodeIds,
@@ -2953,6 +2950,7 @@ export function App() {
                     );
                     return (
                       <NodeRow
+                        narrow={narrowLayout}
                         renderTitle={renderTitle}
                         node={node}
                         depth={depth}

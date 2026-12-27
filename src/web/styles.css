@@ -3777,6 +3777,18 @@ body.isSelectingNodes .nodeTitlePreview {
     min-width: 0;
   }
 
+  /* A leaf needs no disabled disclosure or empty tag container.
+     Keep its menu in the same column even when both are absent. */
+  .nodeRow > .nodeMenuButton {
+    grid-column: -3;
+    grid-row: 1;
+  }
+
+  /* Only the preview participates in layout outside editing. */
+  .nodeTitleCell:not(:focus-within) {
+    display: block;
+  }
+
   .nodeTags:empty {
     display: none;
   }

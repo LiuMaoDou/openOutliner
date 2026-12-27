@@ -6,6 +6,7 @@ import { memo, useMemo, useCallback, useEffect, useLayoutEffect, useRef, useStat
 import type { Tag } from "./api";
 import type { FlatNodeData } from "./flatTree";
 import { clearTitleNativeSelection } from "./selectionOwnership";
+import { isOutlineScrolling } from "./scrollIdle";
 import type { createTitlePreview } from "./titlePreview";
 import { canAddOutlineDivider, formatOutlineTitle, splitOutlineLines, splitOutlineTitle } from "../backend/shared/outlineTitle";
 import { useInlineTagInput } from "./InlineTagInput";
@@ -31,7 +32,7 @@ interface NodeContextMenuState {
 }
 
 interface RowEvents {
-  registerInput: (element: HTMLTextAreaElement | null) => void;
+  registerInput: (getInput: (() => HTMLTextAreaElement | null) | null) => void;
   onMouseSelect: (event: MouseEvent<HTMLElement>) => boolean;
   onFocusSelect: () => void;
   onContextSelect: () => void;
@@ -115,11 +116,12 @@ export function useRowActions(actions: RowActions) {
 }
 
 export const NodeRow = memo(function NodeRow({
-  node, renderTitle, depth, selected, selectionPosition, active, canDrag,
+  node, renderTitle, narrow, depth, selected, selectionPosition, active, canDrag,
   dragging, dropPlacement, knowledgeCollapsed, tagCatalog, selectionActions, isTranslating, bindActions
 }: {
   node: FlatNodeData;
   renderTitle: ReturnType<typeof createTitlePreview>;
+  narrow: boolean;
   depth: number;
   selected: boolean;
   selectionPosition: NodeSelectionPosition | null;
@@ -142,10 +144,19 @@ export const NodeRow = memo(function NodeRow({
     onSplitLines, onSetDivider, onTranslate, onCopy, onComplete, onDelete
   } = actions;
   const titleInputRef = useRef<HTMLTextAreaElement | null>(null);
-  const attachTitle = useCallback((element: HTMLTextAreaElement | null) => {
-    titleInputRef.current = element;
-    registerInput(element);
-  }, [registerInput]);
+  // During a fling, new phone rows need only the preview. Once activated
+  // the native editor stays mounted, including throughout IME composition.
+  const [deferred, setDeferred] = useState(() =>
+    narrow && !active && !selected && !node.id.startsWith("temp-") && isOutlineScrolling());
+  const getInput = useCallback(() => {
+    // Resolve within the original gesture so mobile keyboards can open.
+    if (!titleInputRef.current) flushSync(() => setDeferred(false));
+    return titleInputRef.current;
+  }, []);
+  useLayoutEffect(() => {
+    registerInput(getInput);
+    return () => registerInput(null);
+  }, [getInput, registerInput]);
   const inlineTagSelectionRef = useRef<{ value: string; start: number } | null>(null);
   const [titleFocused, setTitleFocused] = useState(false);
   const titleMeasureRef = useRef<HTMLDivElement | null>(null);
@@ -153,7 +164,7 @@ export const NodeRow = memo(function NodeRow({
   const nodeContextMenuRef = useRef<HTMLDivElement | null>(null);
   const onCompositionChangeRef = useRef(onCompositionChange);
   onCompositionChangeRef.current = onCompositionChange;
-  const [storedTitle, setStoredTitle] = useState(() => readNodeDraft(node.id, "title") ?? node.title);
+  const [storedTitle, setStoredTitle] = useState(node.title);
   const { text: localTitle, hasDivider } = splitOutlineTitle(storedTitle);
   const { text: previewTitle } = splitOutlineTitle(node.title);
   const preview = useMemo(() => previewTitle.trim() ? renderTitle(previewTitle) : null, [previewTitle, renderTitle]);
@@ -181,13 +192,14 @@ export const NodeRow = memo(function NodeRow({
   const previewSelectionCleanupRef = useRef<(() => void) | null>(null);
   const suppressTitleClickRef = useRef(false);
 
-  // Sync external title changes (drag, undo, etc.) into local state
-  useEffect(() => {
-    if (document.activeElement === titleInputRef.current) return;
+  // Resolve the latest draft once per committed mount or external title
+  // change, before paint. Discarded renders never read synchronous storage.
+  useLayoutEffect(() => {
+    if (titleInputRef.current && document.activeElement === titleInputRef.current) return;
     const next = readNodeDraft(node.id, "title") ?? node.title;
     lastStagedTitleRef.current = next;
-    setStoredTitle(next);
-  }, [node.title]);
+    if (next !== storedTitle) setStoredTitle(next);
+  }, [node.id, node.title]);
 
   const stageTitle = useCallback((title: string) => {
     onCacheTitle(title);
@@ -409,7 +421,7 @@ export const NodeRow = memo(function NodeRow({
     // Touch previews enter the editor on click, after native scrolling has been ruled out.
     if (event.pointerType === "touch" || (!fromPreview && event.pointerType !== "mouse")) return;
 
-    const input = titleInputRef.current;
+    const input = getInput();
     if (!input) return;
     if (fromPreview) {
       event.preventDefault();
@@ -538,10 +550,7 @@ export const NodeRow = memo(function NodeRow({
           target.closest(".nodeDateControl") ||
           target.closest(".nodeTags")
         ) return;
-        const input = titleInputRef.current;
-        if (input && onMouseSelect(event)) {
-          input.focus({ preventScroll: true });
-        }
+        if (onMouseSelect(event)) getInput()?.focus({ preventScroll: true });
       }}
     >
       {depth > 0 && (
@@ -575,8 +584,11 @@ export const NodeRow = memo(function NodeRow({
           : <span className="nodeDot" />}
       </button>
       <div className="nodeTitleCell">
-        <textarea
-          ref={attachTitle}
+        {deferred && narrow ? (
+          <span className="nodeTitle" tabIndex={0} role="textbox" aria-label={localTitle || "Untitled"}
+            onFocus={() => getInput()?.focus({ preventScroll: true })} />
+        ) : <textarea
+          ref={titleInputRef}
           className="nodeTitle"
           onDragStart={event => {
             // A title gesture selects characters or rows. Native dragging of an
@@ -588,6 +600,7 @@ export const NodeRow = memo(function NodeRow({
           placeholder="Untitled"
           rows={1}
           onFocus={event => {
+            if (deferred) setDeferred(false);
             setTitleFocused(true);
             resizeTitleInput(event.currentTarget);
             inlineTags.refresh(event.currentTarget);
@@ -727,7 +740,7 @@ export const NodeRow = memo(function NodeRow({
               onDelete();
             }
           }}
-        />
+        />}
         <div
           className="nodeTitlePreview"
           onPointerDown={event => beginTitlePointerSelection(event, true)}
@@ -742,7 +755,7 @@ export const NodeRow = memo(function NodeRow({
               onMouseSelect(event);
               return;
             }
-            const input = titleInputRef.current;
+            const input = getInput();
             if (!input || document.activeElement === input) return;
             const offset = getPreviewSelectionStart(event.currentTarget, event.clientX, event.clientY, previewTitle);
             input.focus({ preventScroll: true });
@@ -760,7 +773,7 @@ export const NodeRow = memo(function NodeRow({
         )}
         {inlineTags.menu}
       </div>
-      <RowControls node={node} actions={actions} previewTitle={previewTitle}
+      <RowControls narrow={narrow} node={node} actions={actions} previewTitle={previewTitle}
         menuOpen={Boolean(nodeContextMenu)} openNodeContextMenu={openNodeContextMenu} />
       {node.knowledge && !knowledgeCollapsed && (
         <div className="knowledgeAnswer" tabIndex={0} role="region" aria-label="知识内容"
@@ -968,8 +981,9 @@ export const NodeRow = memo(function NodeRow({
 
 // Local typing changes only the editor. Date inputs, tags, and buttons
 // depend on committed row data and the menu state, not the draft text.
-const RowControls = memo(function RowControls({ node, actions, previewTitle, menuOpen, openNodeContextMenu }: {
+const RowControls = memo(function RowControls({ narrow, node, actions, previewTitle, menuOpen, openNodeContextMenu }: {
   node: FlatNodeData;
+  narrow: boolean;
   actions: RowEvents;
   previewTitle: string;
   menuOpen: boolean;
@@ -1050,7 +1064,7 @@ const RowControls = memo(function RowControls({ node, actions, previewTitle, men
           />
         )}
       </div>
-      <div className="nodeTags">
+      {(!narrow || !!node.tags?.length) && <div className="nodeTags">
         {(node.tags || []).map(tag => (
           <span className="nodeTagChip" key={tag.id}>
             <button type="button" onClick={() => onTagClick(tag)}>{tag.name}</button>
@@ -1069,8 +1083,8 @@ const RowControls = memo(function RowControls({ node, actions, previewTitle, men
             </button>
           </span>
         ))}
-      </div>
-      <button
+      </div>}
+      {(!narrow || !!node.childIds.length) && <button
         className="iconButton disclosureButton"
         type="button"
         title={node.collapsed ? "Expand" : "Collapse"}
@@ -1080,7 +1094,7 @@ const RowControls = memo(function RowControls({ node, actions, previewTitle, men
         {node.childIds.length > 0 ? (
           <span className={node.collapsed ? "disclosureTriangle right" : "disclosureTriangle down"} />
         ) : null}
-      </button>
+      </button>}
       <button
         className="iconButton nodeMenuButton"
         type="button"
