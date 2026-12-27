@@ -1,4 +1,5 @@
-import { OutlinerService } from "../backend/services/outliner.js"
+import type { openPages } from "./opfsDatabase"
+import { NotFoundError, OutlinerService } from "../backend/services/outliner.js"
 import { dispatch } from "../backend/shared/dispatch.js"
 import { applySnapshotChanges, changesBetween, countPendingChanges, equal, mergeChanges, replaceSnapshot, snapshot, validateTrees,
   type Change, type Row, type Snapshot } from "../backend/shared/sync.js"
@@ -61,6 +62,39 @@ function smallRow(row?: Row) {
 let editTimer: ReturnType<typeof setTimeout> | undefined
 let edited: { generation: string; id: string; row: Row; summary?: { base?: Row; others: number; pending: number } } | undefined
 
+// Only the worker supplies a factory. Page fallback never opens OPFS.
+type Pages = NonNullable<Awaited<ReturnType<typeof openPages>>>
+let factory: typeof openPages | undefined
+let resident: { name: string; head: Head; connection: Pages } | undefined
+let retryAfter = 0
+let warming: Promise<unknown> | undefined
+export function enablePageWrites(open: typeof openPages) { factory = open }
+
+function releasePages() {
+  const old = resident
+  resident = undefined
+  try { old?.connection.close() } catch { /* Never reuse a failed handle. */ }
+}
+
+async function acquirePages(name: string, head: Head, bytes?: Uint8Array) {
+  if (resident?.name === name && resident.head.generation === head.generation) return resident
+  releasePages()
+  if (!bytes || !factory || Date.now() < retryAfter) return
+  try {
+    const connection = await factory(name, bytes)
+    if (connection) {
+      releaseReader()
+      forgetImage()
+      return resident = { name, head, connection }
+    }
+    factory = undefined
+  } catch {
+    // Another tab may own the exclusive handle. The current operation
+    // continues on the same committed bytes using the SQL.js fallback.
+    retryAfter = Date.now() + 15000
+  }
+}
+
 async function readActiveStore(name: string, mode: "full" | "image" | "status" = "full") {
   // Only inspect an already initialized store, under the caller's data lock.
   // Restricted worker storage, recovery and schema upgrades use the normal
@@ -70,13 +104,20 @@ async function readActiveStore(name: string, mode: "full" | "image" | "status" =
     const db = await openStore(name, { existingOnly: true })
     try {
       const edit = edited
+      const active = mode === "image" && resident?.name === name ? resident : undefined
       const { state, commits, head } = await readRecords<StoredState & { detached?: boolean }>(db, {
         imageOnly: mode === "image",
         knownGeneration: mode === "status" && edit?.summary ? edit.generation : undefined,
+        resident: active?.head,
         cached: h => cachedImage(name, h)
       })
-      if (head && !state && edit?.generation === head.generation && edit.summary && !needsStoredUpgrade(head)) {
-        return { state, commits, head, edit }
+      if (active && (state || !head)) releasePages()
+      if (head && !state && !needsStoredUpgrade(head)) {
+        if (active) {
+          active.head = head
+          return { state, commits, head, edit: undefined }
+        }
+        if (edit?.generation === head.generation && edit.summary) return { state, commits, head, edit }
       }
       if (state?.bytes && !state.conflict && !state.detached && !needsStoredUpgrade(state)) {
         if (head && mode !== "full") rememberImage(name, head, state.bytes)
@@ -100,7 +141,7 @@ async function pairKey(state: Pick<StoredState, "bytes">, serializedBase: string
   } catch { /* Hashing is optional here. Fall back to the SQLite comparison. */ }
 }
 
-function queryPaths({ sql }: Local, paths: string[]) {
+function queryPaths({ sql }: Pick<Local, "sql">, paths: string[]) {
   const service = new OutlinerService(sql)
   return paths.map(path => {
     try { return { ok: true, value: dispatch(service, "GET", path) } as const }
@@ -164,18 +205,37 @@ async function takeWriter(name: string, head: Head, bytes: Uint8Array) {
   return openLocal(bytes)
 }
 
-function editDraft({ db, sql }: Local, { nodeId, field, expected, value }: EditorDraft) {
+function applyDraft(sql: Local["sql"], { nodeId, field, expected, value }: EditorDraft) {
   const service = new OutlinerService(sql)
   let current: string | null = null
-  try { current = service.getNode(nodeId)[field] ?? "" } catch { /* Deleted node */ }
+  try { current = service.getNode(nodeId)[field] ?? "" } catch (error) { if (!(error instanceof NotFoundError)) throw error }
   if (current === null || (current !== expected && current !== value)) return { conflict: current }
-  if (current === value) return {}
+  if (current === value) return { changed: false }
   dispatch(service, "PATCH", `/api/nodes/${nodeId}`, draftPatch(field, value))
   cleanPair = undefined
-  return { bytes: db.export() }
+  return { changed: true }
 }
 
 type Mutation = { draft: EditorDraft } | { method: string; path: string; body: unknown }
+
+function mutate(sql: Local["sql"], mutation: Mutation): { changed?: boolean; conflict?: string | null; result?: unknown } {
+  if ("draft" in mutation) return applyDraft(sql, mutation.draft)
+  const result = dispatch(new OutlinerService(sql), mutation.method, mutation.path, mutation.body)
+  cleanPair = undefined
+  return { changed: true, result }
+}
+
+function rememberEdit(sql: Local["sql"], mutation: Mutation, head: Head, generation: string, cleanRow?: Row) {
+  if (!("draft" in mutation)) { edited = undefined; return }
+  const id = mutation.draft.nodeId
+  const row = sql.prepare("SELECT * FROM nodes WHERE id = ?").get(id) as Row
+  clearTimeout(editTimer)
+  editTimer = setTimeout(() => { edited = undefined }, 5000)
+  const previous = cleanRow && smallRow(cleanRow) ? { base: cleanRow, others: 0 }
+    : edited?.generation === head.generation && edited.id === id ? edited.summary : undefined
+  edited = smallRow(row) ? { generation, id, row, summary: previous &&
+    { ...previous, pending: previous.others + Number(!equal(previous.base, row)) } } : undefined
+}
 
 // Only the caller can commit a write or acknowledge a draft.
 export const databaseTasks = {
@@ -214,9 +274,22 @@ export const databaseTasks = {
   },
   async storedRead(name: string, paths: string[]) {
     const records = await readActiveStore(name, "image")
+    if (resident?.name === name && records?.head?.generation === resident.head.generation) {
+      const { connection } = resident
+      const results = queryPaths(connection, paths)
+      if (!connection.pages.failed) return { commits: records.commits, results }
+      releasePages()
+      return
+    }
     if (!records?.state) return
     const { state, commits } = records
-    return { commits, results: await queryStored(name, state.bytes, local => queryPaths(local, paths), records.head) }
+    const results = await queryStored(name, state.bytes, local => queryPaths(local, paths), records.head)
+    // Prepare from this immutable snapshot without delaying the first render.
+    // Later calls must independently revalidate the IDB head before use.
+    if (factory && records.head && !resident && !warming && Date.now() >= retryAfter) {
+      warming = acquirePages(name, records.head, state.bytes).finally(() => { warming = undefined })
+    }
+    return { commits, results }
   },
   write(bytes: Uint8Array, method: string, path: string, body: unknown) {
     return withDatabase(bytes, ({ db, sql }) => {
@@ -226,36 +299,52 @@ export const databaseTasks = {
     })
   },
   draft(bytes: Uint8Array, draft: EditorDraft) {
-    return withDatabase(bytes, local => editDraft(local, draft))
+    return withDatabase(bytes, ({ db, sql }) => {
+      const saved = applyDraft(sql, draft)
+      if (saved.changed) return { bytes: db.export() }
+      return saved.conflict === undefined ? {} : { conflict: saved.conflict }
+    })
   },
   async storedMutation(name: string, mutation: Mutation) {
+    if (warming) await warming
     const records = await readActiveStore(name, "image")
-    if (!records?.head || !records.state) return
-    const { head, state: { bytes }, commits } = records
+    if (!records?.head) return
+    const { head, state, commits } = records
+    const active = await acquirePages(name, head, state?.bytes)
+    if (active) {
+      const { sql, pages } = active.connection
+      try {
+        const cleanRow = "draft" in mutation && head.cleanGeneration === head.generation
+          ? sql.prepare("SELECT * FROM nodes WHERE id = ?").get(mutation.draft.nodeId) as Row | undefined
+          : undefined
+        sql.exec("PRAGMA query_only=OFF")
+        const saved = mutate(sql, mutation)
+        sql.exec("PRAGMA query_only=ON")
+        if (!saved.changed) return { commits, conflict: saved.conflict }
+        const update = pages.finish(head)
+        rememberEdit(sql, mutation, head, update.head.generation, cleanRow)
+        // The next call must see this exact generation in IndexedDB or
+        // discard this speculative connection (including after a quota error).
+        active.head = update.head
+        return { commits, update, result: saved.result, engine: "opfs" }
+      } catch (error) {
+        releasePages()
+        if (!pages.failed) throw error
+        retryAfter = Date.now() + 15000
+        return // Page retries from the committed IndexedDB image.
+      }
+    }
+    if (!state) return
+    const { bytes } = state
     const local = await takeWriter(name, head, bytes)
     try {
-      let next: Uint8Array
-      let result: unknown
-      if ("draft" in mutation) {
-        const saved = editDraft(local, mutation.draft)
-        if (!saved.bytes) return { commits, conflict: saved.conflict }
-        next = saved.bytes
-      } else {
-        result = dispatch(new OutlinerService(local.sql), mutation.method, mutation.path, mutation.body)
-        cleanPair = undefined
-        next = local.db.export()
-      }
+      const saved = mutate(local.sql, mutation)
+      if (!saved.changed) return { commits, conflict: saved.conflict }
+      const result = saved.result
+      const next = local.db.export()
       const update = diffBlocks(head, bytes, next)
       rememberImage(name, update.head, next)
-      if ("draft" in mutation) {
-        const id = mutation.draft.nodeId
-        const row = local.sql.prepare("SELECT * FROM nodes WHERE id = ?").get(id) as Row
-        clearTimeout(editTimer)
-        editTimer = setTimeout(() => { edited = undefined }, 5000)
-        const previous = edited?.generation === head.generation && edited.id === id ? edited.summary : undefined
-        edited = smallRow(row) ? { generation: update.head.generation, id, row, summary: previous &&
-          { ...previous, pending: previous.others + Number(!equal(previous.base, row)) } } : undefined
-      } else edited = undefined
+      rememberEdit(local.sql, mutation, head, update.head.generation)
       // export() reopens SQLite, so restore both connection pragmas. A
       // failed page commit leaves this generation unreachable.
       if (next.length <= imageLimit) keepReader(name, update.head.generation, local)

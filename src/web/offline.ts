@@ -302,12 +302,12 @@ async function saveUpdate(update: BlockUpdate) {
     savedLocally();
   } catch (error) { saveFailed(error); }
 }
-async function save(value: Saved, restoreId?: string, copies: SnapshotBackup[] = []): Promise<void> {
+async function save(value: Saved, restoreId?: string, copies: SnapshotBackup[] = [], synced = false): Promise<void> {
   try {
     const db = await store();
     blockStore = await transaction(db, "readwrite", records => {
       appendCopies(records, copies)
-      const divided = putState(records, value, committedImages.get(value.bytes));
+      const divided = putState(records, value, committedImages.get(value.bytes), synced);
       if (restoreId) records.put([...committedRestores, restoreId], commitsKey);
       return () => divided;
     });
@@ -557,7 +557,7 @@ export async function synchronize(): Promise<void> {
         let committed = state;
         if (!committed || remoteChanged || changes.length || committed.revision !== remote.revision) {
           committed = { bytes, base: remote.data, revision: remote.revision, backups, schemaVersion: SCHEMA_VERSION };
-          await save(committed);
+          await save(committed, undefined, [], result.pending === 0);
         }
         report({ needsLogin: false, error: undefined });
         publishLocalStatus(committed, result.pending);

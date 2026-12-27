@@ -895,6 +895,19 @@ def incremental_check(browser, base):
         page = context.new_page()
         page.add_init_script("""
           window.writes = []
+          window.engines = []
+          const post = Worker.prototype.postMessage
+          Worker.prototype.postMessage = function(message, ...args) {
+            if (message.task === 'storedMutation') {
+              const receive = ({data}) => {
+                if (data.id !== message.id) return
+                this.removeEventListener('message', receive)
+                engines.push(data.result?.engine ?? 'sqljs')
+              }
+              this.addEventListener('message', receive)
+            }
+            return post.call(this, message, ...args)
+          }
           window.saved = []
           window.failures = []
           addEventListener('outliner-draft-saved', e => saved.push(e.detail.value))
@@ -934,6 +947,7 @@ def incremental_check(browser, base):
         title.blur()
         expected = 'Original typing连续输入'
         page.wait_for_function("text => saved.includes(text)", arg=expected)
+        assert page.evaluate("engines.at(-1)") == 'opfs'
         state = page.evaluate(head)
         assert state['metadata'] == original['metadata'] and state['generation'] != original['generation']
         writes = page.evaluate('writes')
@@ -946,6 +960,7 @@ def incremental_check(browser, base):
         title.fill('Retry this edit')
         title.blur()
         page.wait_for_function("failures.some(e => e.includes('Simulated full disk'))")
+        assert page.evaluate("engines.at(-1)") == 'opfs'
         assert page.evaluate(head) == state
         assert 'Retry this edit' not in page.evaluate('saved')
         assert page.evaluate("""Object.keys(localStorage).some(k =>
@@ -974,6 +989,27 @@ def incremental_check(browser, base):
         synced = page.evaluate(head)
         assert synced['metadata'] != replayed['metadata']
         assert synced['versions'] == replayed['versions']
+        # A missing native module after an update must still permit editing
+        # the same committed data and reopening it in an OPFS-capable worker.
+        context.route('**/api/sync**', lambda route: route.abort())
+        context.route('**/assets/sqlite3-*.wasm', lambda route: route.abort())
+        page.reload()
+        switch(page, workspace, target)
+        title.focus()
+        title.fill('Saved without native SQLite')
+        title.blur()
+        page.wait_for_function("saved.includes('Saved without native SQLite')")
+        assert page.evaluate("engines.at(-1)") == 'sqljs'
+        context.unroute('**/assets/sqlite3-*.wasm')
+        page.reload()
+        switch(page, workspace, target)
+        expect(title).to_have_value('Saved without native SQLite')
+        title.focus()
+        title.fill('Reconciled after fallback')
+        title.blur()
+        page.wait_for_function("saved.includes('Reconciled after fallback')")
+        assert page.evaluate("engines.at(-1)") == 'opfs'
+        assert not page.evaluate('failures')
 
 
 def run():
@@ -1048,7 +1084,7 @@ def run():
                         mobile_touch_check(browser, base)
                         print('PASS mobile scrolling, tap to edit, long-press drag and dismissible login', flush=True)
                         incremental_check(browser, base)
-                        print('PASS incremental edits, quota rollback, cross-tab reads and draft replay', flush=True)
+                        print('PASS OPFS edits, quota rollback, cross-tab replay, SQL.js fallback and reconciliation', flush=True)
                     finally:browser.close()
             finally:
                 server.terminate()

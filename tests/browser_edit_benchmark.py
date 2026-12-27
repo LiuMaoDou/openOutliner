@@ -44,6 +44,17 @@ def measure(browser, base, mobile, repeats):
           }
           const post = Worker.prototype.postMessage
           Worker.prototype.postMessage = function(message, ...rest) {
+            if (message.task === 'storedMutation') {
+              const start = performance.now()
+              const onMutation = event => {
+                if (event.data.id !== message.id) return
+                this.removeEventListener('message', onMutation)
+                sample.mutationMs = performance.now() - start
+                sample.beforeWorkerMs = start - sample.last
+                sample.engine = event.data.result?.engine ?? 'sqljs'
+              }
+              this.addEventListener('message', onMutation)
+            }
             if (message.task === 'storedStatus') {
               const onStatus = event => {
                 if (event.data.id !== message.id) return
@@ -83,9 +94,10 @@ def measure(browser, base, mobile, repeats):
             page.evaluate("navigator.locks.request('openoutliner-data', () => {})")
             page.wait_for_timeout(80)
         metrics = {key: round(statistics.median(s[key] for s in samples), 2)
-                   for key in ['sqliteBytes', 'savedMs', 'statusMs']}
+                   for key in ['sqliteBytes', 'savedMs', 'statusMs', 'mutationMs', 'beforeWorkerMs'] if key in samples[0]}
         # Sampled main isolate only. Excludes Worker/WASM, GPU and browser memory.
         print(json.dumps(dict(mobile=mobile, repeats=repeats, **metrics,
+                              opfsCommits=sum(s.get('engine') == 'opfs' for s in samples),
                               inputMs=round(statistics.median(t for s in samples for t in s['inputs']), 3),
                               pageHeapGrowthMiB=round((peak - initial) / 2**20, 2))), flush=True)
 

@@ -94,6 +94,7 @@ export function transaction<T>(db: IDBDatabase, mode: IDBTransactionMode,
 export function readRecords<T>(db: IDBDatabase, options?: {
   imageOnly?: boolean;
   knownGeneration?: string;
+  resident?: Head;
   cached?: (head: Head) => Uint8Array | undefined;
 }) {
   return transaction(db, "readonly", (records, abort) => {
@@ -104,7 +105,12 @@ export function readRecords<T>(db: IDBDatabase, options?: {
     current.onsuccess = () => {
       try {
         head = parseHead(current.result);
-        if (head && head.generation !== options?.knownGeneration) {
+        // A cloud acknowledgement can replace metadata without touching
+        // the local image. Check every block version before reusing it.
+        const previous = options?.resident;
+        const sameImage = previous && head && previous.schemaVersion === head.schemaVersion &&
+          previous.length === head.length && head.versions.every((v, i) => v === previous.versions[i]);
+        if (head && !sameImage && head.generation !== options?.knownGeneration) {
           image = readBlocks(records, head, !!options?.imageOnly, options?.cached?.(head));
         }
       } catch (error) { abort(error); }

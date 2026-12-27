@@ -1,5 +1,8 @@
-import { executeTask, type DatabaseRequest, type DatabaseReply } from "./databaseTasks"
+import { openPages } from "./opfsDatabase"
+import { enablePageWrites, executeTask, type DatabaseRequest, type DatabaseReply } from "./databaseTasks"
 import { StorageFailure } from "./storageHealth"
+
+enablePageWrites(openPages)
 
 self.onmessage = async ({ data }: MessageEvent<DatabaseRequest>) => {
   const { id, task, args } = data
