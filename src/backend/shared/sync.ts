@@ -22,6 +22,23 @@ export function snapshot(db: SqlDatabase): Snapshot {
     .sort((a, b) => a.key.localeCompare(b.key))
     .map(entry => entry.row)])) as Snapshot;
 }
+// The status indicator needs only a count. Compare one table at a time,
+// without sorting or allocating a second map and change records. Full sync
+// still builds and validates the exact ordered snapshots independently.
+export function countPendingChanges(db: SqlDatabase, base: Snapshot): number {
+  let count = 0;
+  for (const table of tables) {
+    const remaining = new Map(base[table].map(row => [rowKey(table, row), row]));
+    for (const row of db.prepare(`SELECT * FROM ${table}`).all() as Row[]) {
+      const key = rowKey(table, row);
+      if (!equal(remaining.get(key), row)) count++;
+      remaining.delete(key);
+    }
+    count += remaining.size;
+  }
+  return count;
+}
+
 export function changesBetween(before: Snapshot, after: Snapshot): Change[] {
   const changes: Change[] = [];
   for (const table of tables) {

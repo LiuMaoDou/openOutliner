@@ -91,6 +91,10 @@ async function routeApi(req: IncomingMessage, res: ServerResponse): Promise<void
   }
 
   if (path === "/api/sync" && (method === "GET" || method === "POST")) {
+    if (method === "GET" && url.searchParams.get("incremental") === "1") {
+      sendJson(res, sync.pullIncremental(url.searchParams.get("baseRevision")));
+      return;
+    }
     const full = method === "GET" ? sync.pull() : sync.push(await readJson(req));
     const result = url.searchParams.get("incremental") === "1"
       ? sync.incremental(full, url.searchParams.get("baseRevision"))

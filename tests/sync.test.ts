@@ -1,4 +1,4 @@
-import { describe, it, expect } from "vitest";
+import { describe, it, expect, vi } from "vitest";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -18,6 +18,39 @@ function fixture() {
   return { db, service, workspace, node, sync: new SyncService(db) };
 }
 describe("offline sync", () => {
+  it("skips unchanged incremental pulls but detects local writes, rollback and other connections", () => {
+    const directory = mkdtempSync(join(tmpdir(), "openoutliner-revision-"));
+    const path = join(directory, "test.sqlite");
+    const server = openDatabase(path), cli = openDatabase(path);
+    try {
+      const sync = new SyncService(server);
+      const pull = vi.spyOn(sync, "pull");
+      const local = new OutlinerService(server);
+      const ws = local.createWorkspace("Shared");
+      const first = sync.pullIncremental();
+      expect(sync.pullIncremental(first.revision)).toEqual({
+        version: 2, baseRevision: first.revision, revision: first.revision, changes: []
+      });
+      expect(pull).toHaveBeenCalledTimes(1);
+      const node = local.createNode({ parentId: ws.rootNodeId, title: "Local" });
+      const second = sync.pullIncremental(first.revision);
+      expect(second.revision).not.toBe(first.revision);
+      new OutlinerService(cli).updateNode(node.id, { title: "External" });
+      const third = sync.pullIncremental(second.revision);
+      expect(third.revision).not.toBe(second.revision);
+      server.exec("BEGIN; UPDATE nodes SET title='temporary'");
+      const uncommitted = sync.pullIncremental(third.revision);
+      server.exec("ROLLBACK");
+      expect(uncommitted.revision).not.toBe(third.revision);
+      expect(sync.pullIncremental(uncommitted.revision).revision).toBe(third.revision);
+      expect(sync.pullIncremental("unknown").version).toBe(1);
+      expect(sync.pull().data.nodes.find(row => row.id === node.id)?.title).toBe("External");
+    } finally {
+      server.close(); cli.close();
+      rmSync(directory, { recursive: true, force: true });
+    }
+  });
+
   it("reads one SQLite revision while a CLI connection creates a workspace", () => {
     const directory = mkdtempSync(join(tmpdir(), "openoutliner-sync-test-"));
     const path = join(directory, "test.sqlite");

@@ -65,8 +65,11 @@ export class RevisionWindow {
   private entries = new Map<string, { data: Snapshot; size: number; expires: number }>();
   private size = 0;
   constructor(private maxBytes = 48 * 1024 * 1024, private maxEntries = 8, private ttlMs = 15 * 60_000) {}
-  response(full: FullEnvelope, baseRevision?: string | null, now = Date.now()): SyncEnvelope {
+  expire(now = Date.now()) {
     for (const [revision, entry] of this.entries) if (entry.expires <= now) this.remove(revision);
+  }
+  response(full: FullEnvelope, baseRevision?: string | null, now = Date.now()): SyncEnvelope {
+    this.expire(now);
     const before = baseRevision ? this.entries.get(baseRevision)?.data : undefined;
     let result: SyncEnvelope = full;
     if (baseRevision === full.revision) {

@@ -364,7 +364,7 @@ async function stagedSync(blob: Blob, query: string): Promise<Response> {
   }
 }
 // Share one locked snapshot only among reads issued together (e.g. tree,
-// tags and undo history). Never keep a database open across turns or writes.
+// tags and undo history). The worker verifies the committed bytes on every batch.
 interface LocalRead {
   path: string;
   resolve: (value: unknown) => void;
@@ -382,9 +382,18 @@ function localRead<T>(path: string): Promise<T> {
     pendingReads = batch;
     queueMicrotask(() => { if (pendingReads === batch) pendingReads = undefined; });
     void locked(async () => {
-      const state = await read();
-      if (!state) throw new Error("首次使用需要联网并登录，完成数据下载后即可离线编辑。");
-      const results = await runDatabase("read", state.bytes, batch.map(item => item.path));
+      const paths = batch.map(item => item.path);
+      assertActive();
+      const stored = await runDatabase("storedRead", currentStore, paths);
+      let results;
+      if (stored) {
+        acceptStoreRead(stored.commits);
+        results = stored.results;
+      } else {
+        const state = await read();
+        if (!state) throw new Error("首次使用需要联网并登录，完成数据下载后即可离线编辑。");
+        results = await runDatabase("read", state.bytes, paths);
+      }
       results.forEach((result, i) => {
         if (result.ok) batch[i].resolve(result.value);
         else batch[i].reject(result.error);

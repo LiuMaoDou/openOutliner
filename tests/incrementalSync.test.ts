@@ -3,12 +3,34 @@ import { describe, expect, it } from "vitest";
 import { openDatabase } from "../src/backend/db/database.js";
 import { OutlinerService } from "../src/backend/services/outliner.js";
 import { SyncService } from "../src/backend/services/sync.js";
-import { applySnapshotChanges, changesBetween, snapshot } from "../src/backend/shared/sync.js";
+import { applySnapshotChanges, changesBetween, countPendingChanges, snapshot } from "../src/backend/shared/sync.js";
 import { applyExactDelta, canonicalSnapshot, decodeEnvelope, RevisionWindow } from "../src/backend/shared/syncProtocol.js";
 
 const digest = async (value: string) => createHash("sha256").update(value).digest("hex");
 
 describe("incremental sync", () => {
+  it("counts pending rows like a full diff across additions, edits, removals and compound keys", () => {
+    const db = openDatabase(":memory:");
+    try {
+      const service = new OutlinerService(db);
+      const ws = service.createWorkspace("Status");
+      const parentId = ws.rootNodeId;
+      const a = service.createNode({ parentId, title: "Old" });
+      const b = service.createNode({ parentId, title: "Remove" });
+      service.setNodeTag(b.id, "tag");
+      const base = snapshot(db);
+      expect(countPendingChanges(db, base)).toBe(0);
+      service.updateNode(a.id, { title: "Edited" });
+      service.createNode({ parentId, title: "Added" });
+      service.deleteNode(b.id);
+      service.emptyRecycleBin();
+      service.setNodeTag(a.id, "tag");
+      const expected = changesBetween(base, snapshot(db));
+      expect(expected.length).toBeGreaterThanOrEqual(5);
+      expect(countPendingChanges(db, base)).toBe(expected.length);
+    } finally { db.close(); }
+  });
+
   it("returns a verified delta for a known revision and an empty delta when unchanged", async () => {
     const db = openDatabase(":memory:");
     try {

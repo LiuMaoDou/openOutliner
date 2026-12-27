@@ -71,7 +71,7 @@ def offline_editor_check(browser, base, workspace, node):
         page.reload()
         page.locator('.nodeRow').first.wait_for()
         page.evaluate("navigator.locks.request('openoutliner-sync', () => {})")
-        assert {'status', 'read'}.issubset(page.evaluate('completedTasks'))
+        assert {'status', 'storedRead'}.issubset(page.evaluate('completedTasks'))
         # The worker has cached the editor, but the page hasn't executed it.
         assert not page.evaluate("performance.getEntriesByType('resource').some(e => e.name.includes('/KnowledgeEditor-'))")
         page.evaluate("""() => {
@@ -83,7 +83,7 @@ def offline_editor_check(browser, base, workspace, node):
           }
         }""")
         switch(page, workspace, node)
-        assert page.evaluate('window.stateReads') == 1
+        assert page.evaluate('window.stateReads') == 0
         row(page, node).locator('.nodeTitlePreview').click(button='right')
         page.get_by_role('menuitem', name='Add Knowledge').click()
         editor = page.get_by_role('dialog', name='知识编辑器')

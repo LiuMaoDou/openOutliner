@@ -1,6 +1,6 @@
 import { OutlinerService } from "../backend/services/outliner.js"
 import { dispatch } from "../backend/shared/dispatch.js"
-import { applySnapshotChanges, changesBetween, mergeChanges, replaceSnapshot, snapshot, validateTrees,
+import { applySnapshotChanges, changesBetween, countPendingChanges, mergeChanges, replaceSnapshot, snapshot, validateTrees,
   type Change, type Snapshot } from "../backend/shared/sync.js"
 import { decodeEnvelope, type SyncEnvelope } from "../backend/shared/syncProtocol.js"
 import { incomingRemovalConflicts } from "../backend/shared/syncSafety.js"
@@ -20,6 +20,7 @@ async function digestBytes(bytes: Uint8Array<ArrayBuffer>): Promise<string> {
 
 type Local = Awaited<ReturnType<typeof openLocal>>
 async function withDatabase<T>(bytes: Uint8Array | undefined, run: (local: Local) => T) {
+  releaseReader()
   const local = await openLocal(bytes)
   try { return run(local) } finally { local.db.close() }
 }
@@ -34,7 +35,7 @@ async function unpack(base: Baseline) {
 async function readActiveStore(name: string) {
   // Only inspect an already initialized store, under the caller's data lock.
   // Restricted worker storage, recovery and schema upgrades use the normal
-  // checked page path. Never write or keep a connection open in the worker.
+  // checked page path. Never write or retain the IndexedDB connection.
   if (typeof window !== "undefined") return
   try {
     const db = await openStore(name, { existingOnly: true })
@@ -52,13 +53,54 @@ async function readActiveStore(name: string) {
 // the last matching pair, never the notes or the database. Every call still
 // reads IndexedDB under the data lock, including after a request in flight.
 let cleanPair: string | undefined
-async function pairKey(state: StoredState, serializedBase: string) {
+async function pairKey(state: Pick<StoredState, "bytes">, serializedBase: string) {
   if (!(state.bytes.buffer instanceof ArrayBuffer) || state.bytes.byteLength > 16 * 1024 * 1024 ||
       serializedBase.length > 8 * 1024 * 1024) return
   try {
     const bytes = new Uint8Array(state.bytes.buffer, state.bytes.byteOffset, state.bytes.byteLength)
     return await digestBytes(bytes) + ":" + await digestSnapshot(serializedBase)
   } catch { /* Hashing is optional here. Fall back to the SQLite comparison. */ }
+}
+
+function queryPaths({ sql }: Local, paths: string[]) {
+  const service = new OutlinerService(sql)
+  return paths.map(path => {
+    try { return { ok: true, value: dispatch(service, "GET", path) } as const }
+    catch (error) { return { ok: false, error: error instanceof Error ? error : new Error(String(error)) } as const }
+  })
+}
+
+// Reuse one short-lived, read-only WASM copy for adjacent batches (workspace
+// list, tree, history). Always re-read the committed record under the data
+// lock. A cloud revision alone does not identify edits from another tab.
+let reader: { name: string; digest: string; local: Local; timer: ReturnType<typeof setTimeout> } | undefined
+function releaseReader() {
+  if (!reader) return
+  clearTimeout(reader.timer)
+  reader.local.db.close()
+  reader = undefined
+}
+
+async function queryStored<T>(name: string, bytes: Uint8Array, query: (local: Local) => T) {
+  let digest: string | undefined
+  if (bytes.buffer instanceof ArrayBuffer && bytes.byteLength <= 16 * 1024 * 1024) {
+    try {
+      digest = await digestBytes(new Uint8Array(bytes.buffer, bytes.byteOffset, bytes.byteLength))
+    } catch { /* An unavailable digest only disables reuse. */ }
+  }
+  if (!digest) return withDatabase(bytes, query)
+  if (reader?.name === name && reader.digest === digest) return query(reader.local)
+  releaseReader()
+  const local = await openLocal(bytes)
+  try {
+    local.sql.exec("PRAGMA query_only = ON")
+    const results = query(local)
+    reader = { name, digest, local, timer: setTimeout(releaseReader, 1500) }
+    return results
+  } catch (error) {
+    local.db.close()
+    throw error
+  }
 }
 
 // Only the caller can commit a write or acknowledge a draft.
@@ -71,7 +113,8 @@ export const databaseTasks = {
     if (cached && await pairKey(state, JSON.stringify(state.base)) === cached) {
       return { commits, pending: 0 }
     }
-    return { commits, pending: await databaseTasks.status(state.bytes, state.base, false) }
+    const pending = await queryStored(name, state.bytes, ({ sql }) => countPendingChanges(sql, state.base))
+    return { commits, pending }
   },
   async storedSync(name: string) {
     const records = await readActiveStore(name)
@@ -87,17 +130,18 @@ export const databaseTasks = {
     return { commits, revision: state.revision, changes, base, data: data ? new Blob([JSON.stringify(data)]) : base }
   },
   read(bytes: Uint8Array, paths: string[]) {
-    return withDatabase(bytes, ({ sql }) => {
-      const service = new OutlinerService(sql)
-      return paths.map(path => {
-        try { return { ok: true, value: dispatch(service, "GET", path) } as const }
-        catch (error) { return { ok: false, error: error instanceof Error ? error : new Error(String(error)) } as const }
-      })
-    })
+    return withDatabase(bytes, local => queryPaths(local, paths))
+  },
+  async storedRead(name: string, paths: string[]) {
+    const records = await readActiveStore(name)
+    if (!records) return
+    const { state, commits } = records
+    return { commits, results: await queryStored(name, state.bytes, local => queryPaths(local, paths)) }
   },
   write(bytes: Uint8Array, method: string, path: string, body: unknown) {
     return withDatabase(bytes, ({ db, sql }) => {
       const result = dispatch(new OutlinerService(sql), method, path, body)
+      cleanPair = undefined
       return { bytes: db.export(), result }
     })
   },
@@ -109,21 +153,27 @@ export const databaseTasks = {
       if (current === null || (current !== expected && current !== value)) return { conflict: current }
       if (current === value) return {}
       dispatch(service, "PATCH", `/api/nodes/${nodeId}`, draftPatch(field, value))
+      cleanPair = undefined
       return { bytes: db.export() }
     })
   },
-  status(bytes: Uint8Array, base: Snapshot, check: boolean) {
-    return withDatabase(bytes, ({ sql }) => {
+  async status(bytes: Uint8Array, base: Snapshot, check: boolean) {
+    if (!check) return withDatabase(bytes, ({ sql }) => countPendingChanges(sql, base))
+    const pending = await withDatabase(bytes, ({ sql }) => {
       const local = snapshot(sql)
-      if (check) {
-        checkLocal(sql)
-        validateTrees(local)
-        if (!local.workspaces.length && base.workspaces.length) {
-          throw new StorageFailure("检查 SQLite", new Error("本机工作区异常缺失"))
-        }
+      checkLocal(sql)
+      validateTrees(local)
+      if (!local.workspaces.length && base.workspaces.length) {
+        throw new StorageFailure("检查 SQLite", new Error("本机工作区异常缺失"))
       }
       return changesBetween(base, local).length
     })
+    // A verified clean startup need not repeat the full comparison at the
+    // first sync. The next read still checks both byte and baseline digests.
+    if (!pending && typeof window === "undefined" && bytes.byteLength <= 16 * 1024 * 1024) {
+      cleanPair = await pairKey({ bytes }, JSON.stringify(base))
+    }
+    return pending
   },
   prepare(bytes: Uint8Array, base: Snapshot) {
     return withDatabase(bytes, ({ sql }) => {

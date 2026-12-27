@@ -10,7 +10,31 @@ const row = z.record(z.string(), z.union([z.string(), z.number().finite(), z.nul
 const payload = z.object({ changes: z.array(z.object({ table: z.enum(tables), key: z.string(), before: row.nullable(), after: row.nullable() })).max(MAX_SYNC_CHANGES) });
 export class SyncService {
   private revisions = new RevisionWindow();
-  constructor(private db: SqlDatabase) {}
+  private lastPull?: { token: string; revision: string };
+  constructor(private db: SqlDatabase & { readonly isTransaction?: boolean }) {}
+
+  // data_version covers CLI/MCP and other connections. total_changes covers
+  // writes on this connection. Never cache uncommitted reads or snapshot data.
+  private readToken(): string | undefined {
+    if (this.db.isTransaction !== false) return;
+    const external = this.db.prepare("PRAGMA data_version").get()?.data_version;
+    const local = this.db.prepare("SELECT total_changes() AS writes").get()?.writes;
+    if (Number.isSafeInteger(external) && Number.isSafeInteger(local)) return external + ":" + local;
+  }
+
+  pullIncremental(baseRevision?: string | null) {
+    // Capture the token before pull. A concurrent commit during pull may
+    // cause a cache miss on the next poll, never a false acknowledgement.
+    const token = this.readToken();
+    if (token && baseRevision && this.lastPull?.token === token && this.lastPull.revision === baseRevision) {
+      this.revisions.expire();
+      return { version: 2 as const, baseRevision, revision: baseRevision, changes: [] };
+    }
+    const full = this.pull();
+    this.lastPull = token ? { token, revision: full.revision } : undefined;
+    return this.incremental(full, baseRevision);
+  }
+
   pull(): FullEnvelope {
     this.db.exec("SAVEPOINT sync_pull");
     let data: ReturnType<typeof snapshot>;

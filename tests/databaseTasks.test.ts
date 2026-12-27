@@ -119,3 +119,36 @@ describe("offline database tasks", () => {
     await expect(databaseTasks.decode({ ...delta, revision: "bad" }, base, revision)).rejects.toThrow("checksum")
   })
 })
+
+it("reuses only exact committed read copies and falls back for detached or old stores", async () => {
+  const { a, base, bytes } = await fixture()
+  const edited = await databaseTasks.write(bytes, "PATCH", `/api/nodes/${a.id}`, { title: "Other tab" })
+  const state = { bytes, base, schemaVersion: SCHEMA_VERSION, revision: "same", detached: false }
+  const close = vi.fn()
+  const openStore = vi.spyOn(storage, "openStore").mockResolvedValue({ close } as unknown as IDBDatabase)
+  const read = vi.spyOn(storage, "readRecords").mockImplementation(async () => ({
+    state: structuredClone(state), commits: ["restored"]
+  }))
+  const query = () => databaseTasks.storedRead("test", [`/api/nodes/${a.id}`, "/api/nodes/missing"])
+  try {
+    vi.mocked(local.openLocal).mockClear()
+    expect(await query()).toMatchObject({ commits: ["restored"], results: [
+      { ok: true, value: { title: "First" } }, { ok: false }
+    ] })
+    await query()
+    expect(local.openLocal).toHaveBeenCalledTimes(1)
+    state.bytes = edited.bytes
+    expect((await query())?.results[0]).toMatchObject({ value: { title: "Other tab" } })
+    expect(local.openLocal).toHaveBeenCalledTimes(2)
+    state.detached = true
+    expect(await query()).toBeUndefined()
+    state.detached = false
+    state.schemaVersion--
+    expect(await query()).toBeUndefined()
+    expect(close).toHaveBeenCalledTimes(5)
+    expect(await databaseTasks.status(edited.bytes, base, true)).toBe(1)
+  } finally {
+    read.mockRestore()
+    openStore.mockRestore()
+  }
+})
