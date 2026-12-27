@@ -3,23 +3,23 @@ import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
-import rehypeSanitize, { defaultSchema } from "rehype-sanitize";
-import { rehypeTitleFormatting, simpleEmphasis, sourceTextOffsets, type TitleHastNode } from "../src/web/titleSourceMap";
-const schema = { ...defaultSchema, tagNames: [...defaultSchema.tagNames!, "span", "mark"], attributes: {
-  ...defaultSchema.attributes, span: [["dataSourceOffsets", /^[0-9,]+$/], ["className", /^markdownTextColor-/]]
-} };
+import rehypeSanitize from "rehype-sanitize";
+import { markdownSanitizeSchema, remarkLiteralHtml } from "../src/web/markdownEditing";
+import { isLiteralTitle, rehypeTitleFormatting, simpleTitleRuns, sourceTextOffsets, type TitleHastNode } from "../src/web/titleSourceMap";
 function leaves(source: string) {
   const result: Array<{text: string; offsets: number[]}> = [];
   const inspect = () => (tree: TitleHastNode) => {
     const walk = (node: TitleHastNode) => {
+      if (node.properties?.dataSourceStart !== undefined) {
+        const start = Number(node.properties.dataSourceStart);
+        const text = node.children?.[0]?.value ?? "";
+        result.push({ text, offsets: Array.from({ length: text.length + 1 }, (_, i) => start + i) });
+      }
       if (node.properties?.dataSourceOffsets) result.push({text: node.children?.[0]?.value ?? "", offsets: String(node.properties.dataSourceOffsets).split(",").map(Number)});
       node.children?.forEach(walk);
     }; walk(tree);
   };
-  const literalHtml = () => (tree: TitleHastNode) => {
-    const visit = (node: TitleHastNode) => { if (node.type === "html") node.type = "text"; node.children?.forEach(visit); }; visit(tree);
-  };
-  renderToStaticMarkup(createElement(ReactMarkdown, { remarkPlugins: [remarkGfm, literalHtml], rehypePlugins: [rehypeTitleFormatting, [rehypeSanitize, schema], inspect], children: source }));
+  renderToStaticMarkup(createElement(ReactMarkdown, { remarkPlugins: [remarkGfm, remarkLiteralHtml], rehypePlugins: [rehypeTitleFormatting, [rehypeSanitize, markdownSanitizeSchema], inspect], children: source }));
   return result;
 }
 describe("source coordinates through the actual Markdown pipeline", () => {
@@ -55,15 +55,30 @@ describe("source coordinates through the actual Markdown pipeline", () => {
 describe("short title previews", () => {
   it.each([
     ["**Hello** world", "strong"], ["复习 *数学* 内容", "em"],
-    ["Todo ~~later~~", "del"], ["==重点==", "mark"], ["Unit 4 **微积分**", "strong"]
-  ])("keeps the same text and caret offsets as Markdown for %s", (source, tag) => {
-    const preview = simpleEmphasis(source)!
-    expect(preview.tag).toBe(tag)
-    const rendered = [preview.before, preview.inner, preview.after].filter(leaf => leaf.text)
-    expect(rendered.map(leaf => ({ text: leaf.text, offsets: leaf.offsets.split(",").map(Number) }))).toEqual(leaves(source))
-  })
+    ["Todo ~~later~~", "del"], ["==重点==", "mark"], ["Unit 4 **微积分**", "strong"],
+    ["**a** and **b**", "strong,strong"], ["Unit 4: **Math** and *analysis*", "strong,em"],
+    ["第 3 节：==重点== 与 ~~旧内容~~", "mark,del"], ["代码 5：`print(x)` 和 **示例**", "code,strong"],
+    ["**📚中文** 第 4.1 节 (2026-12-27)", "strong"], ["*A* / ~~B~~ and ==c==", "em,del,mark"]
+  ])("keeps the same text and caret offsets as Markdown for %s", (source, tags) => {
+    const runs = simpleTitleRuns(source)!;
+    expect(runs.filter(run => run.tag).map(run => run.tag).join(",")).toBe(tags);
+    expect(runs.map(({ text, start }) => ({
+      text, offsets: Array.from({ length: text.length + 1 }, (_, i) => i + start)
+    }))).toEqual(leaves(source));
+  });
 
   it.each(["**A *B* C**", "**[docs](https://example.com)**", " *indent*", "** spaced **",
-    "one**two**", "**a** and **b**", "==A &amp; B==", "**<b>text</b>**", "a\n*b*"])(
-    "leaves ambiguous or complex input to the full parser: %s", source => expect(simpleEmphasis(source)).toBeUndefined())
-})
+    "one**two**", "==A &amp; B==", "**<b>text</b>**", "a\n*b*", "# heading", "1. item", "- test",
+    "+ **list**", "3) item", "~~~text", "www.example.org", "Visit HTTP://example.com",
+    "Title name@example.org", "A `code``", "`a``b`", "==a===b", "**https://example.org**", "x {{color:red}}y{{/color}}"])(
+    "leaves ambiguous or complex input to the full parser: %s", source => {
+      expect(isLiteralTitle(source)).toBe(false);
+      expect(simpleTitleRuns(source)).toBeUndefined();
+    });
+
+  it.each(["第 3 讲：极限与连续性 (2026-09-01)", "Unit 1: f(x) = x + 1", "Notes 3 / 章节 3.2 - 导数和微分"])(
+    "recognizes unformatted punctuation in %s", source => {
+      expect(isLiteralTitle(source)).toBe(true);
+      expect(leaves(source).map(leaf => leaf.text).join("")).toBe(source);
+    });
+});

@@ -3606,6 +3606,21 @@ body.isSelectingNodes .nodeTitlePreview {
     min-width: 34px;
   }
 
+  /* The preview already sizes each inactive row. Avoid measuring a second
+     copy of the same wrapped text in the transparent native editor. */
+  .nodeTitle:not(:focus) {
+    field-sizing: fixed;
+    height: 100%;
+    contain: strict;
+  }
+
+  /* Keep button geometry and keyboard/touch targets while skipping layout
+     for the hidden SVG paths in newly mounted rows. */
+  .nodeRow:not(:hover) .nodeDateAddButton:not(:focus-visible) svg,
+  .nodeRow:not(:hover):not(.selected) > .iconButton.danger:not(:focus-visible) svg {
+    display: none;
+  }
+
   .contentGrid {
     grid-template-columns: 1fr;
     overflow-y: auto;

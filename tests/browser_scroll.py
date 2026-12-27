@@ -21,7 +21,7 @@ from playwright.sync_api import sync_playwright
 from browser_smoke import ROOT, request
 
 
-def seed(base, database):
+def seed(base, database, formatted=False):
     workspaces = [request(base, '/api/workspaces')[0]]
     for index in range(3):
         workspaces.append(request(base, '/api/workspaces', {'name': f'Profile {index}'}))
@@ -31,6 +31,17 @@ def seed(base, database):
             for k, workspace in enumerate(workspaces):
                 for i in range(600):
                     title = f'Topic {k} session {i} ' + ('**Calculus**' if i % 4 == 0 else '微积分课程安排')
+                    if formatted:
+                        title = [
+                            f'第 {i} 讲：极限与连续性 (2026-09-01)',
+                            f'Unit {i}: **Calculus** and *analysis*',
+                            f'Notes {i} / 章节 3.2 - 导数和微分',
+                            f'参见 [讲义 {i}](https://example.org/lesson/{i})',
+                            f'Week {i} - **Review** (part 2)',
+                            f'第 {i} 节：==重点== 与 ~~旧内容~~',
+                            f'练习 {i}：函数 f(x) = x + 1',
+                            f'代码 {i}：`print(x)` 和 **示例**'
+                        ][i % 8]
                     if i % 5 == 1:
                         title += ' 多行标题测试' * 5
                     db.execute('''INSERT INTO nodes
@@ -101,7 +112,7 @@ def measure(browser, base, slowdown, sync_count, desktop=False):
                     long_tasks=len(tasks), long_task_ms=round(sum(tasks), 1), uncovered_frames=gaps)
 
 
-def run(runs, slowdown, sync_count=3, desktop=False):
+def run(runs, slowdown, sync_count=3, desktop=False, formatted=False):
     with tempfile.TemporaryDirectory() as directory:
         with socket.socket() as probe:
             probe.bind(('127.0.0.1', 0))
@@ -119,7 +130,7 @@ def run(runs, slowdown, sync_count=3, desktop=False):
                     break
                 except OSError:
                     time.sleep(.1)
-            seed(base, database)
+            seed(base, database, formatted)
             with sync_playwright() as playwright:
                 browser = playwright.chromium.launch(executable_path=os.getenv('OO_CHROMIUM_PATH'))
                 results = []
@@ -138,8 +149,9 @@ if __name__ == '__main__':
     parser.add_argument('--desktop', action='store_true', help='Use the desktop outline scroller at 1440 x 900')
     parser.add_argument('--runs', type=int, default=4)
     parser.add_argument('--slowdown', type=float, default=2)
+    parser.add_argument('--formatted', action='store_true', help='Include punctuation, links and mixed Markdown')
     parser.add_argument('--no-sync', action='store_true', help='Skip the three online events for a scroll-only control')
     args = parser.parse_args()
     if args.runs < 1 or args.slowdown < 1:
         parser.error('runs and slowdown must be at least 1')
-    run(args.runs, args.slowdown, 0 if args.no_sync else 3, args.desktop)
+    run(args.runs, args.slowdown, 0 if args.no_sync else 3, args.desktop, args.formatted)

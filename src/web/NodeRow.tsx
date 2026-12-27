@@ -9,7 +9,7 @@ import { memo, useMemo, useCallback, useEffect, useLayoutEffect, useRef, useStat
 import type { Tag } from "./api";
 import type { FlatNodeData } from "./flatTree";
 import { clearTitleNativeSelection } from "./selectionOwnership";
-import { rehypeTitleFormatting, simpleEmphasis } from "./titleSourceMap";
+import { isLiteralTitle, rehypeTitleFormatting, simpleTitleRuns } from "./titleSourceMap";
 import { canAddOutlineDivider, formatOutlineTitle, splitOutlineLines, splitOutlineTitle } from "../backend/shared/outlineTitle";
 import { useInlineTagInput } from "./InlineTagInput";
 import { beginNodeEdit, endNodeEdit, flushNodeDraft, readNodeDraft, stageNodeDraft } from "./offline";
@@ -34,16 +34,15 @@ interface NodeContextMenuState {
 }
 
 const TitleContent = memo(function TitleContent({ previewTitle }: { previewTitle: string }) {
-  // Leave punctuation that could start Markdown, GFM links or entities to the parser.
-  const literal = /^[a-zA-Z0-9 ,!?\u0080-\uffff]+$/.test(previewTitle) && previewTitle.trim() === previewTitle
-    || isMarkdownThematicBreak(previewTitle);
-  if (literal) return <span><span className="nodeTitleInlineText">{previewTitle}</span></span>
-  const emphasis = simpleEmphasis(previewTitle)
-  if (emphasis) {
-    const { tag: Tag, before, inner, after } = emphasis
-    const render = (leaf: typeof inner) => leaf.text && <span data-source-offsets={leaf.offsets}>{leaf.text}</span>
-    return <span><span className="nodeTitleInlineText">{render(before)}<Tag>{render(inner)}</Tag>{render(after)}</span></span>
+  if (isLiteralTitle(previewTitle) || isMarkdownThematicBreak(previewTitle)) {
+    return <span><span className="nodeTitleInlineText">{previewTitle}</span></span>
   }
+  const runs = simpleTitleRuns(previewTitle);
+  if (runs) return <span><span className="nodeTitleInlineText">
+    {runs.map(({ text, start, tag: Tag }) => Tag
+      ? <Tag key={start}><span data-source-start={start}>{text}</span></Tag>
+      : <span key={start} data-source-start={start}>{text}</span>)}
+  </span></span>
   return (
     <ReactMarkdown
       allowedElements={["p", "strong", "em", "del", "code", "a", "br", "mark", "span"]}

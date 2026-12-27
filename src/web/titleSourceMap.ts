@@ -94,7 +94,12 @@ export function rehypeTitleFormatting() {
         if (child.type !== "text") { visit(child, literal); return [child]; }
         const start = child.position?.start.offset, end = child.position?.end.offset;
         const value = child.value ?? "";
-        const offsets = start === undefined || end === undefined ? null : sourceTextOffsets(source.slice(start, end), value, start, literal);
+        const raw = start === undefined || end === undefined ? undefined : source.slice(start, end);
+        if (start !== undefined && raw === value && (literal || (!value.includes("==") && !value.includes("{{color:")))) {
+          return [{ type: "element", tagName: "span", properties: { dataSourceStart: String(start) },
+            children: [{ type: "text", value }] }];
+        }
+        const offsets = raw === undefined || start === undefined ? null : sourceTextOffsets(raw, value, start, literal);
         return literal ? [textNode(value, offsets)] : inlineNodes(value, offsets);
       });
     };
@@ -104,28 +109,63 @@ export function rehypeTitleFormatting() {
 
 /** A mapping is attached only to a leaf span; never guess by stripping Markdown. */
 export function sourceOffsetForText(node: Node, offset: number): number | null {
-  const span = node.parentElement?.closest<HTMLElement>("[data-source-offsets]");
+  const span = node.parentElement?.closest<HTMLElement>("[data-source-start], [data-source-offsets]");
   if (!span || span.childNodes.length !== 1 || span.firstChild !== node) return null;
+  if (span.dataset.sourceStart !== undefined) {
+    const start = Number(span.dataset.sourceStart);
+    if (Number.isSafeInteger(start) && start >= 0) return start + Math.min(Math.max(0, offset), node.textContent?.length ?? 0);
+  }
   const offsets = span.dataset.sourceOffsets?.split(",").map(Number);
   if (!offsets || offsets.length !== (node.textContent?.length ?? 0) + 1 || offsets.some(value => !Number.isSafeInteger(value))) return null;
   return offsets[Math.max(0, Math.min(offset, offsets.length - 1))];
 }
 
-// A single space-delimited emphasis run can be rendered without starting
-// the Markdown pipeline. Reject ambiguous delimiters, nested markup, URLs,
-// escapes and entities. Each leaf still needs exact UTF-16 caret positions.
-export function simpleEmphasis(source: string) {
-  if (source.length > 512 || source.trim() !== source) return
-  const match = /^([\p{L}\p{N} ,!?]*)(\*\*?|~~|==)([\p{L}\p{N} ,!?]+)\2([\p{L}\p{N} ,!?]*)$/u.exec(source)
-  if (!match) return
-  const [, before, marker, text, after] = match
-  if ((before && !before.endsWith(" ")) || (after && !after.startsWith(" ")) || text.trim() !== text) return
-  const tag = marker === "**" ? "strong" : marker === "*" ? "em" : marker === "~~" ? "del" : "mark"
-  const leaf = (value: string, start: number) => ({
-    text: value, offsets: sourceTextOffsets(value, value, start)!.join(",")
-  })
-  return {
-    tag, before: leaf(before, 0), inner: leaf(text, before.length + marker.length),
-    after: leaf(after, source.length - after.length)
-  } as const
+// These single-line titles have no escapes, entities, HTML, list markers,
+// links or other constructs that require the full Markdown parser.
+const plainCharacters = /^[a-zA-Z0-9 ,!?.():;/%+'"\u0080-\uffff-]*$/;
+function requiresParser(source: string) {
+  return source.trim() !== source || /^(?:[-+]|[0-9]{1,9}[.)])(?: |$)|www\.|:\/\//i.test(source);
+}
+
+export function isLiteralTitle(source: string) {
+  if (requiresParser(source) || /^[- ]+$/.test(source) || source.includes("==")) return false;
+  return plainCharacters.test(source.includes("=") ? source.replaceAll("=", "") : source);
+}
+
+interface TitleRun {
+  text: string;
+  start: number;
+  tag?: "strong" | "em" | "del" | "mark" | "code";
+}
+
+// Only accept isolated, balanced runs. Store one UTF-16 start offset per
+// leaf instead of generating a comma-separated index for every character.
+export function simpleTitleRuns(source: string): TitleRun[] | undefined {
+  if (source.length > 512 || requiresParser(source)) return;
+  const runs: TitleRun[] = [];
+  const markers = /\*\*?|~~|==|`/g;
+  let cursor = 0;
+  for (let match; (match = markers.exec(source));) {
+    const marker = match[0];
+    const start = markers.lastIndex;
+    const end = source.indexOf(marker, start);
+    if (end <= start || source[end + marker.length] === marker[0]) return;
+    const before = source.slice(cursor, match.index);
+    const inner = source.slice(start, end);
+    if (inner.trim() !== inner || !plainCharacters.test(before) || !plainCharacters.test(inner)) return;
+    if (marker.startsWith("*") || marker === "~~") {
+      if (match.index && source[match.index - 1] !== " ") return;
+      if (end + marker.length < source.length && source[end + marker.length] !== " ") return;
+    }
+    if (before) runs.push({ text: before, start: cursor });
+    cursor = end + marker.length;
+    const tag = marker === "**" ? "strong" : marker === "*" ? "em"
+      : marker === "~~" ? "del" : marker === "==" ? "mark" : "code";
+    runs.push({ tag, text: inner, start });
+    markers.lastIndex = cursor;
+  }
+  const tail = source.slice(cursor);
+  if (!runs.length || !plainCharacters.test(tail)) return;
+  if (tail) runs.push({ text: tail, start: cursor });
+  return runs;
 }

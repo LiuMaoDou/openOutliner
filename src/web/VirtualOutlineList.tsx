@@ -55,7 +55,9 @@ export function VirtualOutlineList({ ref, listRef, compact, count, getScrollElem
       const key = getItemKey(instance.indexFromElement(element))
       return instance.itemSizeCache.get(key) ?? Math.ceil(element.getBoundingClientRect().height)
     },
-    overscan: compact ? 12 : 16,
+    // Keep roughly one phone viewport ready in either direction, even
+    // when the next frame is delayed by a sync or a long formatted row.
+    overscan: 16,
     rangeExtractor: compact ? mobileRange : defaultRangeExtractor,
     directDomUpdates: true,
     directDomUpdatesMode: "position",

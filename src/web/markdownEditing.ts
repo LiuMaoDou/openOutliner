@@ -24,7 +24,7 @@ export const markdownSanitizeSchema = {
   tagNames: [...(defaultSchema.tagNames ?? []), "mark", "span"],
   attributes: {
     ...defaultSchema.attributes,
-    span: [...(defaultSchema.attributes?.span ?? []), ["className", ...markdownTextColorClassNames], ["dataSourceOffsets", /^[0-9,]+$/]]
+    span: [...(defaultSchema.attributes?.span ?? []), ["className", ...markdownTextColorClassNames], ["dataSourceStart", /^[0-9]+$/], ["dataSourceOffsets", /^[0-9,]+$/]]
   }
 };
 
