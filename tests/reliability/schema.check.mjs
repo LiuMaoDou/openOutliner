@@ -173,3 +173,38 @@ test('no-op migrations do not execute schema DDL or normalize positions repeated
   assert.equal(migrate({prepare:s=>db.prepare(s),exec:s=>{execCount++;db.exec(s);}}),false);
   assert.equal(execCount,0);
 });
+
+test('v2 gains a parent lookup without changing unsynced data, history or conflict copies', t => {
+  const db = fresh(t);
+  seed(db);
+  db.exec('DROP INDEX idx_nodes_parent; PRAGMA user_version=2;');
+  const base = snap(db);
+  const old = { schemaVersion: 2, bytes: new Uint8Array([1]), base, revision: 'previous',
+    conflict: { id: 'keep', conflicts: ['title'], current: structuredClone(base) },
+    backups: [{ date: 'yesterday', data: structuredClone(base) }] };
+  db.exec("UPDATE nodes SET title='edited offline' WHERE id='note'");
+  const before = snap(db);
+  const history = db.prepare("SELECT * FROM outline_history").all();
+  assert.equal(migrate(db), true);
+  assert.equal(migrate(db), false);
+  assert.deepEqual(snap(db), before);
+  assert.deepEqual(db.prepare("SELECT * FROM outline_history").all(), history);
+  assert.match(db.prepare('EXPLAIN QUERY PLAN SELECT id FROM nodes WHERE parent_id=?').get('root-a').detail,
+    /SEARCH nodes USING INDEX idx_nodes_parent/);
+  const bytes = new Uint8Array([2]);
+  const next = upgradeStoredState(old, db, bytes);
+  assert.deepEqual(next, { ...old, schemaVersion: SCHEMA_VERSION, bytes });
+  assert.equal(old.schemaVersion, 2);
+});
+
+test('v2 migration rolls back the new index together with a failed integrity check', t => {
+  const db = fresh(t);
+  seed(db);
+  db.exec("DROP INDEX idx_nodes_parent; PRAGMA user_version=2; PRAGMA foreign_keys=OFF; " +
+    "UPDATE nodes SET parent_id='missing' WHERE id='note'; PRAGMA foreign_keys=ON;");
+  const before = snap(db), previous = schema(db);
+  assert.throws(() => migrate(db), /inconsistent references/);
+  assert.deepEqual(schema(db), previous);
+  assert.deepEqual(snap(db), before);
+  assert.equal(db.prepare('PRAGMA user_version').get().user_version, 2);
+});

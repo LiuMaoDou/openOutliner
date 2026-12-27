@@ -476,7 +476,7 @@ def run():
                                     const o=indexedDB.open('openoutliner-offline-v1',1);o.onsuccess=()=>{
                                       const db=o.result,tx=db.transaction('state'),s=tx.objectStore('state');
                                       let upgraded=false,backup=false;
-                                      s.get('current').onsuccess=e=>{upgraded=e.target.result?.schemaVersion===2};
+                                      s.get('current').onsuccess=e=>{upgraded=e.target.result?.schemaVersion===3};
                                       s.get('before-schema-0').onsuccess=e=>{backup=Boolean(e.target.result?.bytes)};
                                       tx.oncomplete=()=>{db.close();resolve(upgraded&&backup)};
                                     };

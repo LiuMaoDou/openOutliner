@@ -1,6 +1,6 @@
 import type { SqlDatabase } from "./sql.js";
 
-export const SCHEMA_VERSION = 2;
+export const SCHEMA_VERSION = 3;
 
 /** Version zero is the historical, unversioned schema. Never downgrade a newer database. */
 export function migrate(db: SqlDatabase): boolean {
@@ -13,6 +13,9 @@ export function migrate(db: SqlDatabase): boolean {
   try {
     if (version === 0) migrateUnversioned(db);
     ensureColumn(db, "nodes", "knowledge", "TEXT");
+    // Deferred foreign keys may need to find children before the parent
+    // arrives. The workspace-first index cannot seek by parent_id alone.
+    db.exec("CREATE INDEX IF NOT EXISTS idx_nodes_parent ON nodes(parent_id);");
     if (db.prepare("PRAGMA foreign_key_check").all().length) {
       throw new Error("Schema upgrade found inconsistent references. Original data has been retained.");
     }

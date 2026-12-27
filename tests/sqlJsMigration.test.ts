@@ -54,3 +54,28 @@ describe("migration using the browser's actual sql.js engine", () => {
     } finally { reopened?.close(); db.close(); }
   });
 });
+
+it("upgrades v2 WASM databases and restores out-of-order rows with foreign keys enabled", async () => {
+  const SQL = await initSqlJs();
+  const db = new SQL.Database();
+  try {
+    const sql = adapter(db);
+    db.run("PRAGMA foreign_keys=ON");
+    migrate(sql);
+    db.run("DROP INDEX idx_nodes_parent; PRAGMA user_version=2");
+    expect(migrate(sql)).toBe(true);
+    expect(sql.prepare("PRAGMA index_info(idx_nodes_parent)").get()?.name).toBe("parent_id");
+    db.run(`INSERT INTO workspaces (id,name,root_node_id,created_at,updated_at) VALUES ('w','Notes','z','a','a');
+      INSERT INTO nodes (id,workspace_id,parent_id,title,created_at,updated_at) VALUES
+      ('z','w',NULL,'Root','a','a'), ('b','w','z','Parent','a','a'), ('a','w','b','子节点','a','a');`);
+    const before = snapshot(sql);
+    expect(before.nodes.map(row => row.id)).toEqual(["a", "b", "z"]);
+    replaceSnapshot(sql, before);
+    expect(snapshot(sql)).toEqual(before);
+    const invalid = structuredClone(before);
+    invalid.nodes[0].parent_id = "missing";
+    expect(() => replaceSnapshot(sql, invalid)).toThrow();
+    expect(snapshot(sql)).toEqual(before);
+    expect(sql.prepare("PRAGMA foreign_key_check").all()).toEqual([]);
+  } finally { db.close(); }
+});
