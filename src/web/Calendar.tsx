@@ -3,7 +3,7 @@ import { useEffect, useMemo, useState, type CSSProperties } from "react"
 import { CalendarDays, ChevronLeft, ChevronRight, List } from "lucide-react"
 import { apiGet, type OutlineNode, type Workspace } from "./api"
 import { calendarDate, calendarDateKey, calendarMonthDays } from "./calendarDates"
-import { holidayText, lunarText } from "./chinaCalendar"
+import { holidayText } from "./chinaCalendar"
 import { useChinaCalendar } from "./useChinaCalendar"
 import "./calendar.css"
 
@@ -153,7 +153,7 @@ export function Calendar({ workspaces, search, onOpen }: {
                   {(holiday || isWeekend) && <span className={`calendarHolidayBadge ${holiday?.kind ?? "holiday"}`}
                     title={holiday?.summary ?? "周末休息"}>{holiday?.kind === "workday" ? "班" : "休"}</span>}
                   {chinaDay && <div className="calendarAlmanac">
-                    {chinaDay.lunar && <span className="calendarLunar" title={lunarText(chinaDay.lunar.summary).full}>{lunarText(chinaDay.lunar.summary).short}</span>}
+                    {chinaDay.lunar && <span className="calendarLunar" title={chinaDay.lunar.full}>{chinaDay.lunar.short}</span>}
                     {chinaDay.holidays.map((holiday, index) => <span key={index} className={`calendarHolidayLabel ${holiday.kind}`}
                       title={holiday.description}>{holidayText(holiday.summary)}</span>)}
                   </div>}
@@ -172,7 +172,7 @@ export function Calendar({ workspaces, search, onOpen }: {
           <aside className="calendarDayPanel" aria-label="Selected day schedule">
             <h2>{shortDayFormat.format(calendarDate(selectedDay))}</h2>
             {selectedChinaDay && <div className="calendarChinaDetails">
-              {selectedChinaDay.lunar && <span title={selectedChinaDay.lunar.description}>农历 {lunarText(selectedChinaDay.lunar.summary).full.replace(/\s+\d{4}年$/, "")}</span>}
+              {selectedChinaDay.lunar && <span>农历 {selectedChinaDay.lunar.full}</span>}
               {selectedChinaDay.holidays.map((holiday, index) => <span key={index} className={`calendarHolidayLabel ${holiday.kind}`} title={holiday.description}>
                 {holidayText(holiday.summary)} · {holiday.kind === "workday" ? "补班" : "放假"}
               </span>)}
@@ -184,9 +184,14 @@ export function Calendar({ workspaces, search, onOpen }: {
           </aside>
         </div>
       ) : <div className="calendarAgenda">
-        {[...byDate.keys()].sort().map(date => <section key={date} className="calendarAgendaGroup"><h2>{agendaDayFormat.format(calendarDate(date))}{date === today && <span>Today</span>}</h2>
-          {chinaCalendar.byDate.get(date)?.lunar && <p className="calendarAgendaLunar">农历 {lunarText(chinaCalendar.byDate.get(date)!.lunar!.summary).full}</p>}
-          {eventList(byDate.get(date)!)}</section>)}
+        {[...byDate.keys()].sort().map(date => {
+          const lunar = chinaCalendar.byDate.get(date)?.lunar
+          return <section key={date} className="calendarAgendaGroup">
+            <h2>{agendaDayFormat.format(calendarDate(date))}{date === today && <span>Today</span>}</h2>
+            {lunar && <p className="calendarAgendaLunar">农历 {lunar.full}</p>}
+            {eventList(byDate.get(date)!)}
+          </section>
+        })}
         {!filtered.length && <div className="calendarEmpty"><CalendarDays size={32} /><strong>No scheduled items</strong><span>{search || workspaceFilter ? "Try another search or workspace" : "Add a date to an outline to see it here"}</span></div>}
       </div>}
     </section>

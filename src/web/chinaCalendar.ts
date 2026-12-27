@@ -50,10 +50,15 @@ export function parseChinaCalendar(text: string, source: ChinaCalendarSource): C
   return entries.sort((a, b) => a.date.localeCompare(b.date))
 }
 
-export function lunarText(summary: string) {
-  const full = summary.replace(/[『』]/g, "").trim()
-  const match = full.match(/^(\S+)\s+(\S+)\s+\d{4}年$/)
-  return { full, short: match ? match[2] === "初一" ? match[1] : match[2] : full }
+// Old summaries contain "冬月 十八 2026年". New ones put "冬月十八"
+// after a varying sexagenary prefix. Only display the month and day.
+const lunarDate = /([闰閏]?(?:[正冬腊臘一二三四五六七八九]|十[一二]?)月)\s*(初[一二三四五六七八九十]|[十廿][一二三四五六七八九]|二十[一二三四五六七八九]?|三十)(?![一二三四五六七八九十])/
+
+export function lunarText(summary: string, description = "") {
+  const match = summary.match(lunarDate) ?? description.split(/\r?\n/, 1)[0].match(lunarDate)
+  if (!match) return undefined
+  const [, month, day] = match
+  return { full: month + day, short: day === "初一" ? month : day }
 }
 
 export function holidayText(summary: string) {

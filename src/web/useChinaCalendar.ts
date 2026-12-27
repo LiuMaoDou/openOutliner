@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from "react"
-import { loadChinaCalendar, readChinaCalendarCache, type ChinaCalendarEntry, type ChinaCalendarSource } from "./chinaCalendar"
+import { loadChinaCalendar, lunarText, readChinaCalendarCache, type ChinaCalendarEntry, type ChinaCalendarSource } from "./chinaCalendar"
 
 const sources: ChinaCalendarSource[] = ["holiday", "lunar"]
 export function useChinaCalendar() {
@@ -32,11 +32,14 @@ export function useChinaCalendar() {
     }
   }, [retry])
   const byDate = useMemo(() => {
-    const days = new Map<string, { lunar?: ChinaCalendarEntry; holidays: ChinaCalendarEntry[] }>()
+    const days = new Map<string, { lunar?: ReturnType<typeof lunarText>; holidays: ChinaCalendarEntry[] }>()
     for (const item of [...entries.lunar, ...entries.holiday]) {
       const day = days.get(item.date) ?? { holidays: [] }
-      if (item.kind === "lunar") day.lunar = item
-      else day.holidays.push(item)
+      if (item.kind === "lunar") {
+        const label = lunarText(item.summary, item.description)
+        if (!label) continue
+        day.lunar = label
+      } else day.holidays.push(item)
       days.set(item.date, day)
     }
     return days

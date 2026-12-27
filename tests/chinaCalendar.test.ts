@@ -45,9 +45,32 @@ describe("Chinese calendar feeds", () => {
   })
 
   it("unfolds lunar text, keeps leap months and uses the month name on the first day", () => {
-    expect(lunarText(parseChinaCalendar(lunar, "lunar")[0].summary)).toEqual({ full: "正月 初一 2026年", short: "正月" })
-    expect(lunarText("『闰六月 初一 2025年』").short).toBe("闰六月")
-    expect(lunarText("『冬月 廿九 2026年』").short).toBe("廿九")
+    expect(lunarText(parseChinaCalendar(lunar, "lunar")[0].summary)).toEqual({ full: "正月初一", short: "正月" })
+    expect(lunarText("『闰六月 初一 2025年』")).toEqual({ full: "闰六月初一", short: "闰六月" })
+    expect(lunarText("『冬月 廿九 2026年』")).toEqual({ full: "冬月廿九", short: "廿九" })
+    expect(lunarText("『丁亥日 辛丑月 丙午[马]年』 腊月初一")).toEqual({ full: "腊月初一", short: "腊月" })
+  })
+
+  it.each([
+    "『冬月 十八 2026年』",
+    "『丙午[马]年 庚子月 甲戌日』 冬月十八",
+    "『甲戌日 庚子月 丙午[马]年』 冬月十八",
+    "甲戌日 庚子月 丙午[马]年 冬月十八 --"
+  ])("shows only the lunar date from %s in the existing cache", async summary => {
+    const text = wrap("BEGIN:VEVENT\nUID:dec26\nDTSTART;VALUE=DATE:20261226\nSUMMARY:" + summary + "\nEND:VEVENT")
+    localStorage.setItem("openoutliner.china-calendar:lunar:v1", JSON.stringify({ text, fetchedAt: Date.now() }))
+    const [entry] = (await loadChinaCalendar("lunar")).entries
+    expect(entry.date).toBe("2026-12-26")
+    expect(lunarText(entry.summary, entry.description)).toEqual({ full: "冬月十八", short: "十八" })
+  })
+
+  it("falls back to the lunar description and never displays unknown raw metadata", () => {
+    const prefix = "『甲戌日 庚子月 丙午[马]年』"
+    const description = "农历：2026年 冬月 十八\n干支：丙午[马]年 庚子月 甲戌日\n日期：2026年12月26日"
+    expect(lunarText(prefix, description)).toEqual({ full: "冬月十八", short: "十八" })
+    expect(lunarText("冬月三十", description)).toEqual({ full: "冬月三十", short: "三十" })
+    expect(lunarText(prefix, "干支：丙午[马]年 庚子月 甲戌日")).toBeUndefined()
+    expect(lunarText("冬月三十一")).toBeUndefined()
   })
 
   it("ignores cancelled entries and deduplicates repeated events", () => {
