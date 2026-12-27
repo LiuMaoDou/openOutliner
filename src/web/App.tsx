@@ -1,6 +1,5 @@
 import { createTitlePreview } from "./titlePreview";
 import { registerUpdateBarrier } from "./appUpdates";
-import { version as appVersion } from "../../package.json";
 import { Check, CircleHelp, CircleCheck, Calendar as CalendarIcon, CalendarDays, CalendarFold, CalendarRange,
   ChevronDown, ChevronLeft, ChevronRight, FolderTree, Inbox, Infinity as InfinityIcon, Languages,
   EyeOff, Monitor, Moon, PanelLeft, PanelRight, Plus, Search, Sun, Tags as TagsIcon, Trash2, Undo2, X } from "lucide-react";
@@ -2621,7 +2620,6 @@ export function App() {
           >
             {theme === "light" ? <Sun size={17} /> : theme === "dark" ? <Moon size={17} /> : <Monitor size={17} />}
           </button>
-          <span className="sidebarVersion" title={`OpenOutliner v${appVersion}`}>v{appVersion}</span>
         </div>
         {!sidebarCompact && (
           <div

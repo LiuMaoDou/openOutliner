@@ -117,7 +117,7 @@ Configure an OpenAI-compatible Chat Completions provider in the server environme
 
 ## Version and Build Identification
 
-The sidebar displays only the semantic package version. The CLI reads its version from the same package.json. Build identifiers remain internal to the update detection mechanism; they are not displayed beside or in the tooltip of the sidebar version.
+The CLI reads its version from `package.json`. The sidebar omits version and build information. The web app uses build identifiers internally to detect updates.
 
 ## Offline, Sync, And Backups
 
