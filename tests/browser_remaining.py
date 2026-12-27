@@ -463,6 +463,34 @@ def sync_with_offline_browser_flag(browser, base, node):
         preview.wait_for(state='visible', timeout=10000)
         assert page.evaluate('navigator.onLine') is False
 
+        # Several reconnects during one in-flight request need just one
+        # trailing sync. Hold only the first response until all are queued.
+        assert page.evaluate("""async () => {
+          await navigator.locks.request('openoutliner-sync', () => {})
+          const original = window.fetch
+          let count = 0, started, release
+          const first = new Promise(resolve => { started = resolve })
+          const gate = new Promise(resolve => { release = resolve })
+          window.fetch = async (...args) => {
+            if (String(args[0]).startsWith('/api/sync?') && ++count === 1) {
+              started()
+              await gate
+            }
+            return original(...args)
+          }
+          try {
+            dispatchEvent(new Event('online'))
+            await Promise.race([first, new Promise((_, reject) => setTimeout(() => reject(Error('missing sync')), 8000))])
+            for (let i = 0; i < 4; i++) dispatchEvent(new Event('online'))
+            release()
+            await navigator.locks.request('openoutliner-sync', () => {})
+            return count
+          } finally {
+            release()
+            window.fetch = original
+          }
+        }""") == 2
+
         title = 'Synced while the browser reports offline'
         with page.expect_response(lambda response: '/api/sync?' in response.url and
                                    response.request.method == 'POST' and response.ok, timeout=10000):

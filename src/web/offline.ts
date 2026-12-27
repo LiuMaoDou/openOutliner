@@ -473,11 +473,21 @@ export async function localRequest<T>(path: string, method = "GET", body?: unkno
 }
 let timer: ReturnType<typeof setTimeout> | undefined;
 function schedule() { clearTimeout(timer); timer = setTimeout(() => void synchronize(), 700); }
-export async function synchronize(): Promise<void> {
+let syncingHere = false;
+let reconnectQueued = false;
+export async function synchronize(reconnect = false): Promise<void> {
   if (starting || status.failure || status.detached) return;
   if (!navigator.locks) { report({ error: "请使用支持 Web Locks 的浏览器，并通过 HTTPS 访问。", text: "无法启用离线保存" }); return; }
-  await navigator.locks.request("openoutliner-sync", { ifAvailable: true }, async lock => {
-    if (!lock || status.failure) return;
+  // A reconnect can arrive while this tab is waiting for a slow response.
+  // Keep one trailing check. Polls, focus events and other tabs still skip
+  // a busy sync lock. Never hold the data lock while waiting here.
+  if (reconnect && reconnectQueued) return;
+  const queue = reconnect && syncingHere;
+  if (queue) reconnectQueued = true;
+  await navigator.locks.request("openoutliner-sync", { ifAvailable: !queue }, async lock => {
+    if (queue) reconnectQueued = false;
+    if (!lock || status.failure || status.detached || starting) return;
+    syncingHere = true;
     try {
       // A failed draft save must not hold back changes already committed to IndexedDB.
       await flushAllNodeDrafts().catch(() => {});
@@ -583,7 +593,12 @@ export async function synchronize(): Promise<void> {
       }
       await refreshStatus().catch(() => {});
       report({ text: status.ready ? "暂未连接云端 · 本机保存可用" : "尚未完成首次同步", error: error instanceof TypeError ? "连接云端失败，将自动重试。" : error instanceof Error ? error.message : "连接失败，请重试" });
+    } finally {
+      syncingHere = false;
     }
+  }).catch(error => {
+    if (queue) reconnectQueued = false;
+    throw error;
   });
 }
 export async function enterRecovery() {
@@ -619,7 +634,7 @@ export async function initializeOffline() {
     return;
   } finally { starting = false; }
   void synchronize();
-  window.addEventListener("online", () => void synchronize());
+  window.addEventListener("online", () => void synchronize(true));
   window.addEventListener("offline", () => void synchronize());
   window.addEventListener("focus", () => void synchronize());
   window.addEventListener("focusout", schedule);
