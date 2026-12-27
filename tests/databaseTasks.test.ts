@@ -114,6 +114,16 @@ describe("offline database tasks", () => {
     expect(await databaseTasks.decode(delta, structuredClone(base), revision)).toBeNull()
     const packed = new Blob([JSON.stringify(base)])
     expect(await databaseTasks.decode(delta, packed, revision)).toBeNull()
+    const copy = new Blob([packed])
+    const parse = vi.spyOn(copy, "text")
+    expect(await databaseTasks.decode(delta, copy, revision)).toBeNull()
+    expect(parse).not.toHaveBeenCalled()
+    const changed = structuredClone(base)
+    changed.nodes[0].title = "Edit in another tab"
+    await expect(databaseTasks.decode(delta, new Blob([JSON.stringify(changed)]), revision)).rejects.toThrow("baseline")
+    await expect(databaseTasks.decode({ ...delta, baseRevision: "bad" }, copy, revision)).rejects.toThrow("baseline")
+    const deletion = { table: "nodes" as const, key: "missing", before: base.nodes[0], after: null }
+    await expect(databaseTasks.decode({ ...delta, changes: [deletion] }, copy, revision)).rejects.toThrow("mismatch")
     expect(await databaseTasks.decode(delta, packed, revision, true)).toMatchObject({ data: base, revision })
     await expect(databaseTasks.decode({ ...delta, revision: "bad" }, packed, revision)).rejects.toThrow("checksum")
     await expect(databaseTasks.decode({ ...delta, revision: "bad" }, base, revision)).rejects.toThrow("checksum")

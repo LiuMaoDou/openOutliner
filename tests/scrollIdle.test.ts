@@ -35,6 +35,20 @@ describe("incoming sync during mobile scrolling", () => {
     expect(vi.getTimerCount()).toBe(0)
   })
 
+  it("caps the preflight wait independently of the merge wait", async () => {
+    const ready = vi.fn()
+    const pending = waitForOutlineIdle(240)!.then(ready)
+    for (let i = 0; i < 3; i++) {
+      vi.advanceTimersByTime(75)
+      noteOutlineScroll()
+    }
+    await vi.advanceTimersByTimeAsync(14)
+    expect(ready).not.toHaveBeenCalled()
+    vi.advanceTimersByTime(1)
+    await pending
+    expect(vi.getTimerCount()).toBe(0)
+  })
+
   it("releases a waiting sync as the tab goes into the background", async () => {
     const pending = waitForOutlineIdle()
     Object.assign(document, { hidden: true })

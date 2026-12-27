@@ -132,6 +132,12 @@ async function readActiveStore(name: string, mode: "full" | "image" | "status" =
 // the last matching pair, never the notes or the database. Every call still
 // reads IndexedDB under the data lock, including after a request in flight.
 let cleanPair: string | undefined
+
+// Cache one verified correspondence between the serialized Blob and the
+// canonical revision. Hash every incoming Blob, even across identical revisions.
+// Neither a database nor an unpacked snapshot stays resident for this cache.
+let verifiedBase: { revision: string; digest: string } | undefined
+
 async function pairKey(state: Pick<StoredState, "bytes">, serializedBase: string) {
   if (!(state.bytes.buffer instanceof ArrayBuffer) || state.bytes.byteLength > imageLimit ||
       serializedBase.length > 8 * 1024 * 1024) return
@@ -380,8 +386,16 @@ export const databaseTasks = {
     })
   },
   async decode(envelope: SyncEnvelope, input: Baseline | undefined, revision: string | undefined, uploaded = false) {
+    let digest: string | undefined
+    if (!uploaded && input instanceof Blob && input.size <= imageLimit && revision &&
+        envelope.version === 2 && envelope.baseRevision === revision && envelope.revision === revision &&
+        Array.isArray(envelope.changes) && !envelope.changes.length) {
+      digest = await digestBytes(new Uint8Array(await input.arrayBuffer()))
+      if (verifiedBase?.revision === revision && verifiedBase.digest === digest) return null
+    }
     const base = input && await unpack(input)
     const remote = await decodeEnvelope(envelope, base, revision, digestSnapshot)
+    if (digest && revision && remote.data === base) verifiedBase = { revision, digest }
     // An empty response after an upload still needs to be applied. Only
     // skip the round trip when neither side has changes to acknowledge.
     return !uploaded && base && remote.data === base ? null : remote

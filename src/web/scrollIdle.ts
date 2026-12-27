@@ -1,14 +1,13 @@
-// Only delay expensive incoming merges. The scroll handler never schedules
-// work or measures layout. A continuous fling cannot starve synchronization.
+// The scroll handler only advances a timestamp. A sync can wait for a
+// quiet interval without creating a timer per scroll or starving on a fling.
 const quietMs = 120
-const maxWaitMs = 800
 let quietAfter = 0
 
 export function noteOutlineScroll() {
   quietAfter = performance.now() + quietMs
 }
 
-export function waitForOutlineIdle() {
+export function waitForOutlineIdle(maxWaitMs = 800) {
   const now = performance.now()
   if (now >= quietAfter || document.hidden) return
   const deadline = now + maxWaitMs

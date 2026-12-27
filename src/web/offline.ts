@@ -472,10 +472,11 @@ export async function localRequest<T>(path: string, method = "GET", body?: unkno
   }
 }
 let timer: ReturnType<typeof setTimeout> | undefined;
-function schedule() { clearTimeout(timer); timer = setTimeout(() => void synchronize(), 700); }
+function schedule() { clearTimeout(timer); timer = setTimeout(() => void synchronize("background"), 700); }
 let syncingHere = false;
 let reconnectQueued = false;
-export async function synchronize(reconnect = false): Promise<void> {
+export async function synchronize(trigger: "background" | "reconnect" | "immediate" = "immediate"): Promise<void> {
+  const reconnect = trigger === "reconnect";
   if (starting || status.failure || status.detached) return;
   if (!navigator.locks) { report({ error: "请使用支持 Web Locks 的浏览器，并通过 HTTPS 访问。", text: "无法启用离线保存" }); return; }
   // A reconnect can arrive while this tab is waiting for a slow response.
@@ -491,6 +492,12 @@ export async function synchronize(reconnect = false): Promise<void> {
     try {
       // A failed draft save must not hold back changes already committed to IndexedDB.
       await flushAllNodeDrafts().catch(() => {});
+      // Let a short fling finish before reading the database for a poll.
+      // Never wait with the data lock, or defer draft writes and known uploads.
+      if (trigger !== "immediate" && status.ready && !status.pending && !pendingLocalWrites) {
+        await waitForOutlineIdle(240);
+        if (status.failure || status.detached || starting) return;
+      }
       const sent = await locked(async () => {
         if (status.ready) {
           assertActive();
@@ -634,9 +641,9 @@ export async function initializeOffline() {
     return;
   } finally { starting = false; }
   void synchronize();
-  window.addEventListener("online", () => void synchronize(true));
-  window.addEventListener("offline", () => void synchronize());
-  window.addEventListener("focus", () => void synchronize());
+  window.addEventListener("online", () => void synchronize("reconnect"));
+  window.addEventListener("offline", () => void synchronize("background"));
+  window.addEventListener("focus", () => void synchronize("background"));
   window.addEventListener("focusout", schedule);
   window.addEventListener("storage", event => {
     if (event.key === activeKey || event.key === null) {
@@ -654,7 +661,7 @@ export async function initializeOffline() {
     // write needs the browser's leave-page warning.
     if (journal.hasVolatileDrafts() || creations.hasVolatileEntries()) { event.preventDefault(); event.returnValue = ""; }
   });
-  setInterval(() => { if (document.visibilityState === "visible") void synchronize(); }, 15000);
+  setInterval(() => { if (document.visibilityState === "visible") void synchronize("background"); }, 15000);
   // Persistence is best effort; only a completed transaction is called saved.
   void navigator.storage?.persist?.().catch(() => {});
 }
