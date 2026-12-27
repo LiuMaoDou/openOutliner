@@ -753,11 +753,15 @@ body.isResizingPanel .appShell {
   white-space: nowrap;
 }
 
+button.workspaceItemTitle {
+  text-align: left;
+}
+
+button.workspaceItemTitle,
 input.workspaceItemTitle {
   padding: 0;
   background: transparent;
   border: 0;
-  outline: 0;
 }
 
 input.workspaceItemTitle:focus-visible {
@@ -805,7 +809,13 @@ input.workspaceItemTitle:focus-visible {
   border: 1px solid transparent;
   border-radius: 6px;
   cursor: grab;
-  touch-action: none;
+}
+
+.workspaceDragHandle,
+.dragHandle {
+  touch-action: pan-y pinch-zoom;
+  -webkit-touch-callout: none;
+  user-select: none;
 }
 
 .workspaceDragHandle:active {
@@ -1983,7 +1993,6 @@ body.isSelectingNodes .nodeTitlePreview {
   background: transparent;
   cursor: grab;
   opacity: 0.76;
-  touch-action: none;
 }
 
 .nodeDot {

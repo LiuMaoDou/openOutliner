@@ -23,6 +23,70 @@ def switch(page, workspace, first):
     row(page, first).locator('.nodeTitlePreview').wait_for(state='visible')
 
 
+def mobile_touch_check(browser, base):
+    workspace = request(base, '/api/workspaces')[0]
+    for index in range(24):
+        request(base, '/api/nodes', {'parentId': workspace['rootNodeId'], 'title': f'Mobile row {index}'})
+        request(base, '/api/workspaces', {'name': f'Mobile workspace {index}'})
+    with browser.new_context(viewport={'width': 390, 'height': 800}, is_mobile=True,
+                             has_touch=True, service_workers='block') as context:
+        page = context.new_page()
+        page.goto(base)
+        page.locator('.nodeTitlePreview').nth(7).wait_for()
+        # Expired credentials with a local copy must leave the outline usable.
+        page.route('**/api/sync**', lambda route: route.fulfill(status=401))
+        page.reload()
+        page.locator('.syncIndicatorAttention').wait_for(state='attached')
+        expect(page.locator('.syncDetails')).to_have_count(0)
+        cdp = context.new_cdp_session(page)
+
+        def swipe(handle, hold=False):
+            box = handle.bounding_box()
+            x, y = box['x'] + box['width'] / 2, box['y'] + box['height'] / 2
+            assert 0 < x < 390 and 100 < y < 800
+
+            def touch(kind, offset=0):
+                points = [] if kind in ('End', 'Cancel') else [{'x': x, 'y': y - offset}]
+                cdp.send('Input.dispatchTouchEvent', {'type': 'touch' + kind, 'touchPoints': points})
+
+            touch('Start')
+            expect(page.locator('.nodeTitle:focus')).to_have_count(0)
+            if hold:
+                page.wait_for_timeout(550)
+            for distance in (20, 40, 60, 80, 100):
+                touch('Move', distance)
+            if hold:
+                expect(page.locator('body.isDraggingWorkspace')).to_have_count(1)
+                touch('Cancel')
+            else:
+                expect(page.locator('body.isDraggingWorkspace, body.isDraggingNode')).to_have_count(0)
+                touch('End')
+
+        for selector in ('.nodeTitlePreview', '.dragHandle'):
+            swipe(page.locator(selector).nth(7))
+            page.wait_for_function("document.querySelector('.contentGrid').scrollTop > 0")
+            expect(page.locator('.nodeTitle:focus')).to_have_count(0)
+            page.locator('.contentGrid').evaluate('el => el.scrollTop = 0')
+        page.locator('.nodeTitlePreview').nth(4).tap()
+        expect(page.locator('.nodeTitle').nth(4)).to_be_focused()
+        page.locator('.mobileSidebarToggle').tap()
+        page.locator('.syncIndicator').tap()
+        expect(page.get_by_label('访问密码')).to_be_visible()
+        page.locator('.syncClose').tap()
+        expect(page.locator('.syncDetails')).to_have_count(0)
+        handle = page.locator('.workspaceDragHandle').nth(2)
+        swipe(handle, hold=True)
+        expect(page.locator('body.isDraggingWorkspace')).to_have_count(0)
+        swipe(handle)
+        page.wait_for_function("document.querySelector('.workspaceGroup').scrollTop > 0")
+        expect(page.locator('.sidebar')).to_be_visible()
+        title = page.locator('button.workspaceItemTitle').nth(6)
+        name = title.inner_text()
+        title.tap()
+        expect(page.locator('.workspaceTitleInput')).to_have_value(name)
+        expect(page.locator('.sidebar')).not_to_be_visible()
+
+
 def system_drop_check(browser, base):
     source = request(base, '/api/workspaces', {'name': 'System drop source'})
     targets = ['Inbox', 'Today', 'Week', 'Month', 'Year', 'Life', 'Inbox']
@@ -573,6 +637,8 @@ def run():
                         print('PASS transient storage startup, draft failure isolation, and atomic recovery', flush=True)
                         system_drop_check(browser, base)
                         print('PASS offline outline drops onto all System lists', flush=True)
+                        mobile_touch_check(browser, base)
+                        print('PASS mobile scrolling, tap to edit, long-press drag and dismissible login', flush=True)
                     finally:browser.close()
             finally:
                 server.terminate()

@@ -398,7 +398,8 @@ export function NodeRow({
       event.ctrlKey ||
       (event.target as HTMLElement).closest(".nodeTitleLink")
     ) return;
-    if (!fromPreview && event.pointerType !== "mouse") return;
+    // Touch previews enter the editor on click, after native scrolling has been ruled out.
+    if (event.pointerType === "touch" || (!fromPreview && event.pointerType !== "mouse")) return;
 
     const input = titleInputRef.current;
     if (!input) return;
@@ -730,8 +731,15 @@ export function NodeRow({
               return;
             }
             if ((event.target as HTMLElement).closest(".nodeTitleLink")) return
-            if (!event.shiftKey && !event.metaKey && !event.ctrlKey) return;
-            if (!onMouseSelect(event)) return;
+            if (event.shiftKey || event.metaKey || event.ctrlKey) {
+              onMouseSelect(event);
+              return;
+            }
+            const input = titleInputRef.current;
+            if (!input || document.activeElement === input) return;
+            const offset = getPreviewSelectionStart(event.currentTarget, event.clientX, event.clientY, previewTitle);
+            input.focus({ preventScroll: true });
+            input.setSelectionRange(offset, offset);
           }}
         >
           {previewTitle.trim() ? (

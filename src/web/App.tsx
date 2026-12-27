@@ -42,6 +42,7 @@ import { InboxOverview } from "./InboxOverview"
 import { Calendar } from "./Calendar";
 import { getSystemWorkspace, systemWorkspaces, TODAY_WORKSPACE_ID, type SystemWorkspace } from "../backend/shared/systemWorkspaces"
 import { canAddOutlineDivider, formatOutlineTitle, outlineTitleLabel, splitOutlineLines, splitOutlineTitle } from "../backend/shared/outlineTitle";
+import { onDragIntent } from "./dragIntent"
 import { SyncPanel } from "./SyncPanel";
 import { activatePrivacyScreen } from "./PrivacyScreen";
 import { beginNodeEdit, endNodeEdit, flushNodeDraft, readNodeDraft, stageNodeDraft, beginCreation, stageCreation, pendingCreation, endCreation } from "./offline";
@@ -1652,7 +1653,11 @@ export function App() {
   const cycleTheme = () => setTheme(nextTheme(theme));
 
   const startNodeDrag = (node: FlatNodeData, event: PointerEvent<HTMLButtonElement>, onTap?: () => void) => {
-    if (isTagFiltering || isMovingToWorkspace || event.button !== 0) return;
+    if (isTagFiltering || isMovingToWorkspace) return;
+    onDragIntent(event, (pointer, handle) => beginNodeDrag(node, pointer, handle, onTap), onTap)
+  };
+
+  const beginNodeDrag = (node: FlatNodeData, event: globalThis.PointerEvent, dragHandle: HTMLButtonElement, onTap?: () => void) => {
     const currentState = flatStateRef.current;
     if (!currentState) return;
     const draggingIds = selectedNodeIdsRef.current.has(node.id)
@@ -1661,8 +1666,7 @@ export function App() {
     const movingIds = getTopLevelNodeIds(currentState, draggingIds);
     if (movingIds.length === 0) return;
 
-    event.preventDefault();
-    const dragHandle = event.currentTarget;
+    if (event.pointerType !== "touch") event.preventDefault();
     const pointerId = event.pointerId;
     dragHandle.setPointerCapture(pointerId);
     const startX = event.clientX, startY = event.clientY
@@ -2093,9 +2097,13 @@ export function App() {
 
   const startWorkspaceDrag = (workspace: Workspace, event: PointerEvent<HTMLButtonElement>) => {
     suppressWorkspaceIconClickRef.current = false;
-    if (sidebarCompact || event.button !== 0) return;
+    if (sidebarCompact) return;
     event.stopPropagation();
-    event.currentTarget.setPointerCapture(event.pointerId);
+    onDragIntent(event, (pointer, handle) => beginWorkspaceDrag(workspace, pointer, handle))
+  };
+
+  const beginWorkspaceDrag = (workspace: Workspace, event: globalThis.PointerEvent, handle: HTMLButtonElement) => {
+    handle.setPointerCapture(event.pointerId);
     const { pointerId } = event;
     const startX = event.clientX;
     const startY = event.clientY;
@@ -2297,7 +2305,9 @@ export function App() {
           >
             <WorkspaceTreeIcon hasChildren={children.length > 0} collapsed={isCollapsed} />
           </button>
-          {!sidebarCompact && (
+          {mobileSidebarOpen ? (
+            <button type="button" className="workspaceItemTitle">{workspace.name}</button>
+          ) : !sidebarCompact && (
             <input
               className="workspaceItemTitle"
               value={workspace.name}

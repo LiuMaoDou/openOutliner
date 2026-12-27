@@ -24,7 +24,8 @@ export function SyncPanel({ embedded = false, compact = false }: {
   const detailsRef = useRef<HTMLElement | null>(null);
   const recoveryInputRef = useRef<HTMLInputElement | null>(null);
   const attention = status.localSaveError ? "保存失败" : status.draftConflicts?.length ? "编辑冲突" : status.conflict ? "同步冲突" : status.needsLogin ? "需要登录" : status.detached ? "同步已暂停" : !status.ready && status.error ? "尚未就绪" : update.available ? "有更新" : "";
-  const forcedOpen = Boolean(status.needsLogin || !status.ready);
+  // An expired session must not pin a dialog to a hidden mobile sidebar.
+  const forcedOpen = !status.ready;
   const detailsVisible = open || forcedOpen;
   const closePanel = () => { setOpen(false); triggerRef.current?.focus({ preventScroll: true }); };
 
@@ -33,6 +34,10 @@ export function SyncPanel({ embedded = false, compact = false }: {
     const placePanel = () => {
       const trigger = triggerRef.current;
       if (!trigger) return;
+      if (!trigger.getClientRects().length) {
+        setOpen(false);
+        return;
+      }
       const rect = trigger.getBoundingClientRect();
       const viewport = window.visualViewport;
       const viewportLeft = viewport?.offsetLeft ?? 0;

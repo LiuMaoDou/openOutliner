@@ -96,6 +96,7 @@ Open `http://127.0.0.1:4317` while online first and let the app finish caching. 
 - The leading icon shows a text file for a workspace without children and an open or closed folder for a workspace with children. Click the folder icon to expand or collapse the branch. The app remembers its state after reload.
 - Deleting a workspace permanently deletes all nested sub-workspaces and their outlines.
 - Moving an outline to another workspace preserves its subtree and opens the destination workspace with the moved outline selected.
+- On touchscreens, swipe to scroll and tap a title to edit. To drag, hold a workspace icon or an outline dot for 400 ms before moving.
 - On mobile, drag an outline to the left edge to reveal the workspace sidebar, then drop it onto the destination workspace.
 - In the outline context menu, **Copy** and **Complete** act on the selection. **Dividing line** applies to eligible empty rows, and **Split by line breaks** applies to titles with two or more non-empty lines. **Convert to workspace** requires one selected outline.
 
