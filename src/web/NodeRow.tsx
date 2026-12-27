@@ -2,7 +2,7 @@ import { BookOpen, Book, Bold, CircleCheck, Copy, CalendarPlus, CalendarX2, Code
   ListPlus, Ellipsis, Minus, Palette, Strikethrough, Trash2, X } from "lucide-react";
 import { KnowledgePreview } from "./KnowledgePreview"
 import ReactMarkdown from "react-markdown";
-import { createPortal } from "react-dom";
+import { createPortal, flushSync } from "react-dom";
 import rehypeSanitize from "rehype-sanitize";
 import remarkGfm from "remark-gfm";
 import { memo, useCallback, useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type MouseEvent, type PointerEvent } from "react";
@@ -166,6 +166,7 @@ export function NodeRow({
   const inlineTagSelectionRef = useRef<{ value: string; start: number } | null>(null);
   const titleMeasureRef = useRef<HTMLDivElement | null>(null);
   const dateInputRef = useRef<HTMLInputElement | null>(null);
+  const [datePickerMounted, setDatePickerMounted] = useState(false);
   const markdownMenuRef = useRef<HTMLDivElement | null>(null);
   const nodeContextMenuRef = useRef<HTMLDivElement | null>(null);
   const onCompositionChangeRef = useRef(onCompositionChange);
@@ -406,6 +407,9 @@ export function NodeRow({
   }
   const hasComments = node.body.trim().length > 0;
   const openDatePicker = () => {
+    // Native date controls build a shadow tree. Create one only on demand,
+    // still inside the user gesture required by showPicker().
+    if (!dateInputRef.current) flushSync(() => setDatePickerMounted(true));
     const input = dateInputRef.current;
     if (!input) return;
     try {
@@ -799,14 +803,14 @@ export function NodeRow({
         <span className="nodeChildCount nodeChildCountPlaceholder" aria-hidden="true">0</span>
       )}
       <div className="nodeDateControl">
-        <input
+        {datePickerMounted && <input
           ref={dateInputRef}
           className="nodeDatePicker"
           type="date"
           value={node.dueDate ?? ""}
           aria-label={`Date for ${previewTitle || "Untitled"}`}
           onChange={event => commitDueDate(event.target.value || null)}
-        />
+        />}
         {node.dueDate ? (
           <>
             <button

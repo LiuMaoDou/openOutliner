@@ -17,8 +17,10 @@ export function offlineAssets(bundle: OutputBundle): { shell: string[]; assets: 
     if (entry.type === "chunk") entry.imports.forEach(visit);
   };
   for (const [name, entry] of Object.entries(bundle)) {
-    // Opening the editor for the first time must also work offline.
-    if ((entry.type === "chunk" && (entry.isEntry || entry.name === "KnowledgeEditor")) || /\.(css|wasm)$/.test(name)) visit(name);
+    // Vite emits dedicated workers as standalone assets. Precache them
+    // alongside the WASM runtime, including for a fresh offline reload.
+    const runtime = /\.(css|wasm)$/.test(name) || /\/database\.worker-.*\.js$/.test(name);
+    if (runtime || (entry.type === "chunk" && (entry.isEntry || entry.name === "KnowledgeEditor"))) visit(name);
   }
   return {
     shell: [...shell],

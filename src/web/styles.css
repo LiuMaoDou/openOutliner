@@ -2236,6 +2236,11 @@ body.isSelectingNodes .nodeTitlePreview {
   box-decoration-break: clone;
 }
 
+/* The hidden caret mirror only needs layout while selecting or editing. */
+.nodeTitleCell:not(:focus-within) .nodeTitleMeasure {
+  display: none;
+}
+
 .nodeTitleMeasure {
   position: absolute;
   inset: 0;

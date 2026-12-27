@@ -16,12 +16,14 @@ it("precaches the entry dependency graph and SQL runtime without every lazy icon
     "assets/editor-dependency.js": { type: "chunk", isEntry: false, imports: [] },
     "assets/main.css": { type: "asset" },
     "assets/sql.wasm": { type: "asset" },
+    "assets/database.worker-hash.js": { type: "asset" },
     "assets/cjk.woff2": { type: "asset" },
     "assets/main.js.map": { type: "asset" }
   } as unknown as OutputBundle;
   const { shell, assets } = offlineAssets(bundle);
   expect(shell).toEqual(expect.arrayContaining(["/", "/assets/main.js", "/assets/shared.js", "/assets/main.css", "/assets/sql.wasm"]));
   expect(shell).toContain("/assets/KnowledgeEditor-abc.js");
+  expect(shell).toContain("/assets/database.worker-hash.js");
   expect(shell).toContain("/assets/editor-dependency.js");
   expect(shell).not.toContain("/assets/icon.js");
   expect(shell).not.toContain("/assets/cjk.woff2");

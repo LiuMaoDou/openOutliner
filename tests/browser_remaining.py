@@ -26,11 +26,32 @@ def switch(page, workspace, first):
 def offline_editor_check(browser, base, workspace, node):
     with browser.new_context(viewport={'width': 1440, 'height': 950}) as context:
         page = context.new_page()
+        page.add_init_script("""
+          window.completedTasks = []
+          const post = Worker.prototype.postMessage
+          Worker.prototype.postMessage = function(message, ...rest) {
+            if (message?.task) {
+              const track = event => {
+                if (event.data?.id !== message.id) return
+                this.removeEventListener('message', track)
+                if (!event.data.error) completedTasks.push(message.task)
+              }
+              this.addEventListener('message', track)
+            }
+            return post.call(this, message, ...rest)
+          }
+        """)
         page.goto(base)
         page.locator('.nodeRow').first.wait_for()
         page.evaluate('navigator.serviceWorker.ready')
         page.wait_for_function('navigator.serviceWorker.controller !== null')
         page.evaluate("navigator.locks.request('openoutliner-sync', () => {})")
+        assert 'apply' in page.evaluate('completedTasks')
+        context.set_offline(True)
+        page.reload()
+        page.locator('.nodeRow').first.wait_for()
+        page.evaluate("navigator.locks.request('openoutliner-sync', () => {})")
+        assert {'status', 'read'}.issubset(page.evaluate('completedTasks'))
         # The worker has cached the editor, but the page hasn't executed it.
         assert not page.evaluate("performance.getEntriesByType('resource').some(e => e.name.includes('/KnowledgeEditor-'))")
         page.evaluate("""() => {
@@ -43,11 +64,36 @@ def offline_editor_check(browser, base, workspace, node):
         }""")
         switch(page, workspace, node)
         assert page.evaluate('window.stateReads') == 1
-        context.set_offline(True)
         row(page, node).locator('.nodeTitlePreview').click(button='right')
         page.get_by_role('menuitem', name='Add Knowledge').click()
         editor = page.get_by_role('dialog', name='知识编辑器')
         expect(editor.get_by_role('textbox', name='内容')).to_be_editable()
+
+
+def unavailable_worker_check(browser, base, node):
+    with browser.new_context(service_workers='block') as context:
+        page = context.new_page()
+        page.add_init_script("""
+          window.workerAttempts = 0
+          window.Worker = class {
+            constructor() { workerAttempts++; throw new DOMException('blocked', 'SecurityError') }
+          }
+        """)
+        page.goto(base)
+        target = row(page, node)
+        target.locator('.nodeTitlePreview').wait_for()
+        page.evaluate("navigator.locks.request('openoutliner-sync', () => {})")
+        context.set_offline(True)
+        target.locator('.nodeTitlePreview').click()
+        page.evaluate("""window.saved = false;
+            window.addEventListener('outliner-draft-saved', () => { window.saved = true }, { once: true })""")
+        target.locator('textarea.nodeTitle').fill('Offline fallback edit')
+        page.wait_for_function('window.saved', timeout=8000)
+        assert page.evaluate('workerAttempts') == 1
+        page.route('**/api/sync**', lambda route: route.abort())
+        context.set_offline(False)
+        page.reload()
+        expect(target.locator('textarea.nodeTitle')).to_have_value('Offline fallback edit')
 
 
 def mobile_touch_check(browser, base):
@@ -104,10 +150,27 @@ def mobile_touch_check(browser, base):
         expect(first).to_have_count(0)
         last_title = page.locator('.nodeTitlePreview strong').filter(has_text='Row 78')
         expect(last_title).to_have_count(1)
+        # Re-wrap previously measured rows and verify the positioning and
+        # height caches agree after changing orientation in both directions.
+        for width, height in [(760, 390), (390, 800)]:
+            page.set_viewport_size({'width': width, 'height': height})
+            page.wait_for_function('''() => {
+              const rows = [...document.querySelectorAll('.virtualOutlineRow')]
+              const surface = document.querySelector('.contentGrid').getBoundingClientRect()
+              const boxes = rows.map(el => el.getBoundingClientRect())
+              return boxes.length > 2 && boxes.length < 65 &&
+                boxes.some(r => r.bottom > surface.top && r.top < surface.bottom) &&
+                boxes.every((box, i) => !i || Math.abs(box.top - boxes[i-1].bottom) < 1.1)
+            }''')
         expect(page.locator('.nodeTitle[style*="height"]')).to_have_count(0)
         surface.evaluate('el => el.scrollTop = 0')
         expect(first).to_be_in_viewport()
         expect(last_title).to_have_count(0)
+        expect(page.locator('.nodeDatePicker')).to_have_count(0)
+        page.evaluate("HTMLInputElement.prototype.showPicker = function() { window.picked = this.type }")
+        page.locator('.nodeDateAddButton').nth(3).evaluate('button => button.click()')
+        assert page.evaluate('window.picked') == 'date'
+        expect(page.locator('.nodeDatePicker')).to_have_count(1)
         page.locator('.nodeTitlePreview').nth(4).tap()
         expect(page.locator('.nodeTitle').nth(4)).to_be_focused()
         page.locator('.mobileSidebarToggle').tap()
@@ -667,7 +730,9 @@ def run():
                             finally:
                                 context.tracing.stop(path=str(ARTIFACTS/f'remaining-{theme}-trace.zip'));context.close()
                         offline_editor_check(browser, base, b, other)
-                        print('PASS one local read for workspace switch and first knowledge edit offline', flush=True)
+                        print('PASS offline worker reload, workspace switch and first knowledge edit', flush=True)
+                        unavailable_worker_check(browser, base, nodes[0])
+                        print('PASS durable edit with database worker blocked', flush=True)
                         original=(ROOT/'dist/web/sw.js').read_text()
                         update_check(browser,base,original)
                         print('PASS actual service worker: multi-client activation refused; single-client explicit update reloads safely',flush=True)
