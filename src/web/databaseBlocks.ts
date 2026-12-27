@@ -14,6 +14,8 @@ export interface Head {
   schemaVersion: number
   length: number
   versions: string[]
+  // UI hint only. A new generation automatically invalidates it.
+  cleanGeneration?: string
 }
 interface Block { index: number; version: string; bytes: Uint8Array }
 export interface BlockUpdate {
@@ -35,7 +37,7 @@ export function parseHead(value: unknown): Head | undefined {
   return head
 }
 
-function differs(before: Uint8Array, after: Uint8Array) {
+export function differs(before: Uint8Array, after: Uint8Array) {
   if (before.length !== after.length) return true
   const words = (before.byteOffset | after.byteOffset) % 4 === 0 ? Math.floor(after.length / 4) : 0
   if (words) {
@@ -69,7 +71,7 @@ function removeBlocks(records: IDBObjectStore, start = 0) {
   records.delete(IDBKeyRange.bound([blockKey, start], [blockKey, Infinity]))
 }
 
-export function putState(records: IDBObjectStore, state: StoredState & { detached?: boolean }, unchanged?: Head) {
+export function putState(records: IDBObjectStore, state: StoredState & { detached?: boolean }, unchanged?: Head, synced = false) {
   if (state.bytes.byteLength < 1024 * 1024 || state.conflict || state.detached || state.schemaVersion !== SCHEMA_VERSION) {
     removeBlocks(records)
     records.delete(metadataKey)
@@ -78,12 +80,13 @@ export function putState(records: IDBObjectStore, state: StoredState & { detache
   }
   const { bytes, ...metadata } = state
   const generation = crypto.randomUUID()
+  const cleanGeneration = synced ? generation : undefined
   const versions: string[] = []
   records.put({ version: generation, metadata }, metadataKey)
   // Sync may acknowledge local changes without changing SQLite at all.
   if (unchanged) {
     requireValid(unchanged.length === bytes.length)
-    records.put({ ...unchanged, generation, metadata: generation }, "current")
+    records.put({ ...unchanged, generation, metadata: generation, cleanGeneration }, "current")
     return true
   }
   removeBlocks(records)
@@ -92,7 +95,7 @@ export function putState(records: IDBObjectStore, state: StoredState & { detache
     records.put({ index: versions.length, version: generation, bytes: block }, [blockKey, versions.length])
     versions.push(generation)
   }
-  records.put({ format, generation, metadata: generation, schemaVersion: SCHEMA_VERSION,
+  records.put({ format, generation, metadata: generation, cleanGeneration, schemaVersion: SCHEMA_VERSION,
     length: bytes.length, versions } satisfies Head, "current")
   return true
 }
