@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { mobileRange } from "../src/web/VirtualOutlineList";
-import { createOutlineSearch, computeVisibleIds, fromNestedTree, getNode, hasNode, getSiblingIndex, isDescendant, moveNode, removeNodes, searchNodeIds, selectedNodeText, updateNode } from "../src/web/flatTree.js";
+import { createOutlineSearch, computeVisibleIds, fromNestedTree, getFlatNodeDepth, getNode, hasNode, getSiblingIndex, isDescendant, moveNode, removeNodes, searchNodeIds, selectedNodeText, updateNode } from "../src/web/flatTree.js";
 import type { OutlineTreeNode } from "../src/web/api.js";
 import { getDueReminderCutoff, getDueReminderNodes } from "../src/web/dueTasks.js";
 
@@ -211,6 +211,9 @@ describe("large outline operations", () => {
     }
     const { state, visibleIds } = fromNestedTree(root);
     expect(visibleIds).toHaveLength(12000);
+    expect(getFlatNodeDepth(state, "deep-11999", 6)).toBe(6);
+    expect(getFlatNodeDepth(state, "deep-3", 6)).toBe(3);
+    expect(getFlatNodeDepth(state, "deep-11999")).toBe(11999);
     expect(computeVisibleIds(state)).toEqual(visibleIds);
     expect(searchNodeIds(state, "target")).toEqual(["deep-11999"]);
     expect(isDescendant(state, "deep-0", "deep-11999")).toBe(true);

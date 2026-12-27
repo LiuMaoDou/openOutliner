@@ -1553,7 +1553,32 @@ input.workspaceItemTitle:focus-visible {
   transform: translate(-50%, -50%);
 }
 
-.nodeRow .nodeMenuButton svg {
+.nodeDateAddButton::after,
+.nodeRow > .iconButton.danger::after,
+.nodeRow .nodeMenuButton::after {
+  content: "";
+  background-color: currentColor;
+  -webkit-mask: var(--row-icon) center / contain no-repeat;
+  mask: var(--row-icon) center / contain no-repeat;
+  forced-color-adjust: none;
+}
+
+.nodeDateAddButton::after {
+  --row-icon: var(--row-calendar);
+  width: 17px;
+  height: 17px;
+}
+
+.nodeRow > .iconButton.danger::after {
+  --row-icon: var(--row-delete);
+  width: 15px;
+  height: 15px;
+}
+
+.nodeRow .nodeMenuButton::after {
+  --row-icon: var(--row-menu);
+  width: 16px;
+  height: 16px;
   position: relative;
   z-index: 1;
 }
@@ -3615,9 +3640,9 @@ body.isSelectingNodes .nodeTitlePreview {
   }
 
   /* Keep button geometry and keyboard/touch targets while skipping layout
-     for the hidden SVG paths in newly mounted rows. */
-  .nodeRow:not(:hover) .nodeDateAddButton:not(:focus-visible) svg,
-  .nodeRow:not(:hover):not(.selected) > .iconButton.danger:not(:focus-visible) svg {
+     for hidden icons in newly mounted rows. */
+  .nodeRow:not(:hover) .nodeDateAddButton:not(:focus-visible)::after,
+  .nodeRow:not(:hover):not(.selected) > .iconButton.danger:not(:focus-visible)::after {
     display: none;
   }
 

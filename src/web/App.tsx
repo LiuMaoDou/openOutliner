@@ -1,3 +1,4 @@
+import { createTitlePreview } from "./titlePreview";
 import { registerUpdateBarrier } from "./appUpdates";
 import { version as appVersion } from "../../package.json";
 import { Check, CircleHelp, CircleCheck, Calendar as CalendarIcon, CalendarDays, CalendarFold, CalendarRange,
@@ -210,10 +211,23 @@ const EMPTY_OUTLINE_HISTORY: OutlineHistoryState = {
   redoLabel: null
 };
 
+function useMediaQuery(query: string) {
+  const [matches, setMatches] = useState(() => window.matchMedia(query).matches)
+  useEffect(() => {
+    const media = window.matchMedia(query)
+    const update = () => setMatches(media.matches)
+    media.addEventListener("change", update)
+    update()
+    return () => media.removeEventListener("change", update)
+  }, [query])
+  return matches
+}
+
 export function App() {
   const { theme, setTheme } = useTheme();
   const [workspaces, setWorkspaces] = useState<Workspace[]>([]);
   const [workspaceId, setWorkspaceId] = useState<string>("");
+  const renderTitle = useMemo(() => createTitlePreview(), [workspaceId]);
   const [flatState, setFlatState] = useState<FlatTreeState | null>(null);
   const [visibleIds, setVisibleIds] = useState<string[]>([]);
   const [selectedId, setSelectedId] = useState<string>("");
@@ -299,7 +313,10 @@ export function App() {
   const resolvedTempNodeIdsRef = useRef(new Map<string, string>());
   const outlineSurfaceRef = useRef<HTMLDivElement | null>(null);
   const virtualListRef = useRef<HTMLDivElement | null>(null);
-  const [compactLayout, setCompactLayout] = useState(() => window.matchMedia("(max-width: 760px)").matches);
+  const compactLayout = useMediaQuery("(max-width: 760px)");
+  // At both phone breakpoints the fifth step reaches the CSS indentation
+  // limit (64/14 or 42/10). Draw the sixth guide at that edge only once.
+  const guideLimit = useMediaQuery("(max-width: 640px)") ? 6 : Infinity;
   const [listScrollMargin, setListScrollMargin] = useState(0);
   const contentGridRef = useRef<HTMLElement | null>(null);
   const panelResizeCleanupRef = useRef<(() => void) | null>(null);
@@ -373,13 +390,6 @@ export function App() {
       await new Promise(resolve => window.setTimeout(resolve, 50));
     } while (true);
   }), []);
-
-  useEffect(() => {
-    const media = window.matchMedia("(max-width: 760px)");
-    const update = () => setCompactLayout(media.matches);
-    media.addEventListener("change", update);
-    return () => media.removeEventListener("change", update);
-  }, []);
 
   const panelWidthBounds = (panel: ResizablePanel) => {
     if (panel === "sidebar") {
@@ -2935,7 +2945,7 @@ export function App() {
                     if (!nodeId) return null;
                     const node = flatState ? getNode(flatState, nodeId) : undefined;
                     if (!node) return null;
-                    const depth = flatState ? getFlatNodeDepth(flatState, nodeId) : 0;
+                    const depth = flatState ? getFlatNodeDepth(flatState, nodeId, guideLimit) : 0;
                     const selectionPosition = getNodeSelectionPosition(
                       filteredNodes,
                       selectedNodeIds,
@@ -2943,6 +2953,7 @@ export function App() {
                     );
                     return (
                       <NodeRow
+                        renderTitle={renderTitle}
                         node={node}
                         depth={depth}
                         selected={selectedNodeIds.has(node.id)}

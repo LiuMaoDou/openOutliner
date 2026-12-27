@@ -122,7 +122,9 @@ def mobile_touch_check(browser, base):
         request(base, '/api/workspaces', {'name': f'Mobile workspace {index}'})
     for index in range(80):
         title = f'Mobile row {index}' if index % 3 else f'**Row {index}** ' + '多行标题 ' * 6
-        request(base, '/api/nodes', {'parentId': workspace['rootNodeId'], 'title': title})
+        last = request(base, '/api/nodes', {'parentId': workspace['rootNodeId'], 'title': title})
+    for depth in range(1, 11):
+        last = request(base, '/api/nodes', {'parentId': last['id'], 'title': f'Nested {depth}'})
     with browser.new_context(viewport={'width': 390, 'height': 800}, is_mobile=True,
                              has_touch=True, service_workers='block') as context:
         page = context.new_page()
@@ -170,10 +172,13 @@ def mobile_touch_check(browser, base):
         expect(first).to_have_count(0)
         last_title = page.locator('.nodeTitlePreview strong').filter(has_text='Row 78')
         expect(last_title).to_have_count(1)
+        guides = row(page, last).locator('.nodeTreeGuides i')
+        expect(guides).to_have_count(6)
         # Re-wrap previously measured rows and verify the positioning and
         # height caches agree after changing orientation in both directions.
         for width, height in [(760, 390), (390, 800)]:
             page.set_viewport_size({'width': width, 'height': height})
+            expect(guides).to_have_count(10 if width == 760 else 6)
             page.wait_for_function('''() => {
               const rows = [...document.querySelectorAll('.virtualOutlineRow')]
               const surface = document.querySelector('.contentGrid').getBoundingClientRect()
@@ -186,6 +191,13 @@ def mobile_touch_check(browser, base):
         surface.evaluate('el => el.scrollTop = 0')
         expect(first).to_be_in_viewport()
         expect(last_title).to_have_count(0)
+        expect(page.locator('.nodeTitleMeasure')).to_have_count(0)
+        # The offline shell contains the actual icons. A repeated row has no
+        # additional SVG path trees for the calendar, menu or delete action.
+        icons = first.locator('.nodeDateAddButton, .nodeMenuButton, .iconButton.danger')
+        expect(icons).to_have_count(3)
+        assert icons.evaluate_all('''els => els.every(el =>
+          el.childElementCount === 0 && getComputedStyle(el, '::after').maskImage.includes('data:image/svg+xml'))''')
         expect(page.locator('.nodeDatePicker')).to_have_count(0)
         page.evaluate("HTMLInputElement.prototype.showPicker = function() { window.picked = this.type }")
         page.locator('.nodeDateAddButton').nth(3).evaluate('button => button.click()')
@@ -193,6 +205,7 @@ def mobile_touch_check(browser, base):
         expect(page.locator('.nodeDatePicker')).to_have_count(1)
         page.locator('.nodeTitlePreview').nth(4).tap()
         expect(page.locator('.nodeTitle').nth(4)).to_be_focused()
+        expect(page.locator('.nodeTitleMeasure')).to_have_count(1)
         page.locator('.mobileSidebarToggle').tap()
         page.locator('.syncIndicator').tap()
         expect(page.get_by_label('访问密码')).to_be_visible()

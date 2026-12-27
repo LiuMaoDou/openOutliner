@@ -57,7 +57,7 @@ export function VirtualOutlineList({ ref, listRef, compact, count, getScrollElem
     },
     // Keep roughly one phone viewport ready in either direction, even
     // when the next frame is delayed by a sync or a long formatted row.
-    overscan: 16,
+    overscan: compact ? 20 : 16,
     rangeExtractor: compact ? mobileRange : defaultRangeExtractor,
     directDomUpdates: true,
     directDomUpdatesMode: "position",

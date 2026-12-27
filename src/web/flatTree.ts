@@ -388,10 +388,10 @@ export function moveNodes(
   return next;
 }
 
-export function getFlatNodeDepth(state: FlatTreeState, id: string): number {
+export function getFlatNodeDepth(state: FlatTreeState, id: string, limit = Infinity): number {
   let depth = 0;
   let current = getNode(state, id);
-  while (current?.parentId && current.parentId !== state.rootId) {
+  while (depth < limit && current?.parentId && current.parentId !== state.rootId) {
     depth += 1;
     current = getNode(state, current.parentId);
   }

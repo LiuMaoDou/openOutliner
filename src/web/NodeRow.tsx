@@ -1,24 +1,21 @@
-import { BookOpen, Book, Bold, CircleCheck, Copy, CalendarPlus, CalendarX2, Code2, FolderTree, Highlighter, Italic, Languages,
-  ListPlus, Ellipsis, Minus, Palette, Strikethrough, Trash2, X } from "lucide-react";
+import { BookOpen, Book, Bold, CircleCheck, Copy, CalendarX2, Code2, FolderTree, Highlighter, Italic, Languages,
+  ListPlus, Minus, Palette, Strikethrough, X } from "lucide-react";
 import { KnowledgePreview } from "./KnowledgePreview"
-import ReactMarkdown from "react-markdown";
 import { createPortal, flushSync } from "react-dom";
-import rehypeSanitize from "rehype-sanitize";
-import remarkGfm from "remark-gfm";
 import { memo, useMemo, useCallback, useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type MouseEvent, type PointerEvent } from "react";
 import type { Tag } from "./api";
 import type { FlatNodeData } from "./flatTree";
 import { clearTitleNativeSelection } from "./selectionOwnership";
-import { isLiteralTitle, rehypeTitleFormatting, simpleTitleRuns } from "./titleSourceMap";
+import type { createTitlePreview } from "./titlePreview";
 import { canAddOutlineDivider, formatOutlineTitle, splitOutlineLines, splitOutlineTitle } from "../backend/shared/outlineTitle";
 import { useInlineTagInput } from "./InlineTagInput";
 import { beginNodeEdit, endNodeEdit, flushNodeDraft, readNodeDraft, stageNodeDraft } from "./offline";
 import { getChildCountLabel, formatNodeDate, getTitleDragSelectionMode, resizeTitleInput, focusTitleInput,
   getNodeEnterAction, shouldIgnoreTextInputKeyDown, isTitleCaretAtEdge, getPreviewSelectionStart,
   type NodeSelectionPosition, type DropPlacement, type OutlineSelectionActions } from "./outlineInteraction";
-import { MARKDOWN_TEXT_COLORS, markdownSanitizeSchema, handleMarkdownShortcut, applyMarkdownStyle,
-  applyMarkdownTextColor, normalizeLinkHref, applyPastedMarkdownLink, remarkLiteralHtml,
-  isMarkdownThematicBreak, type MarkdownStyle, type MarkdownTextColor } from "./markdownEditing";
+import { MARKDOWN_TEXT_COLORS, handleMarkdownShortcut, applyMarkdownStyle,
+  applyMarkdownTextColor, applyPastedMarkdownLink,
+  type MarkdownStyle, type MarkdownTextColor } from "./markdownEditing";
 
 interface MarkdownContextMenuState {
   x: number;
@@ -32,48 +29,6 @@ interface NodeContextMenuState {
   x: number;
   y: number;
 }
-
-const TitleContent = memo(function TitleContent({ previewTitle }: { previewTitle: string }) {
-  if (isLiteralTitle(previewTitle) || isMarkdownThematicBreak(previewTitle)) {
-    return <span><span className="nodeTitleInlineText">{previewTitle}</span></span>
-  }
-  const runs = simpleTitleRuns(previewTitle);
-  if (runs) return <span><span className="nodeTitleInlineText">
-    {runs.map(({ text, start, tag: Tag }) => Tag
-      ? <Tag key={start}><span data-source-start={start}>{text}</span></Tag>
-      : <span key={start} data-source-start={start}>{text}</span>)}
-  </span></span>
-  return (
-    <ReactMarkdown
-      allowedElements={["p", "strong", "em", "del", "code", "a", "br", "mark", "span"]}
-      rehypePlugins={[rehypeTitleFormatting, [rehypeSanitize, markdownSanitizeSchema]]}
-      remarkPlugins={[remarkGfm, remarkLiteralHtml]}
-      unwrapDisallowed
-      components={{
-        a: ({ children, href }) => {
-          const normalizedHref = href ? normalizeLinkHref(href) : undefined
-          return (
-            <a
-              className="nodeTitleLink"
-              href={normalizedHref}
-              onPointerDown={event => event.stopPropagation()}
-              onClick={event => {
-                event.preventDefault()
-                event.stopPropagation()
-                if (normalizedHref) window.open(normalizedHref, "_blank", "noopener,noreferrer")
-              }}
-            >
-              {children}
-            </a>
-          )
-        },
-        p: ({ children }) => <span><span className="nodeTitleInlineText">{children}</span></span>
-      }}
-    >
-      {previewTitle}
-    </ReactMarkdown>
-  );
-});
 
 interface RowEvents {
   registerInput: (element: HTMLTextAreaElement | null) => void;
@@ -160,10 +115,11 @@ export function useRowActions(actions: RowActions) {
 }
 
 export const NodeRow = memo(function NodeRow({
-  node, depth, selected, selectionPosition, active, canDrag,
+  node, renderTitle, depth, selected, selectionPosition, active, canDrag,
   dragging, dropPlacement, knowledgeCollapsed, tagCatalog, selectionActions, isTranslating, bindActions
 }: {
   node: FlatNodeData;
+  renderTitle: ReturnType<typeof createTitlePreview>;
   depth: number;
   selected: boolean;
   selectionPosition: NodeSelectionPosition | null;
@@ -191,6 +147,7 @@ export const NodeRow = memo(function NodeRow({
     registerInput(element);
   }, [registerInput]);
   const inlineTagSelectionRef = useRef<{ value: string; start: number } | null>(null);
+  const [titleFocused, setTitleFocused] = useState(false);
   const titleMeasureRef = useRef<HTMLDivElement | null>(null);
   const markdownMenuRef = useRef<HTMLDivElement | null>(null);
   const nodeContextMenuRef = useRef<HTMLDivElement | null>(null);
@@ -199,6 +156,7 @@ export const NodeRow = memo(function NodeRow({
   const [storedTitle, setStoredTitle] = useState(() => readNodeDraft(node.id, "title") ?? node.title);
   const { text: localTitle, hasDivider } = splitOutlineTitle(storedTitle);
   const { text: previewTitle } = splitOutlineTitle(node.title);
+  const preview = useMemo(() => previewTitle.trim() ? renderTitle(previewTitle) : null, [previewTitle, renderTitle]);
   const hasComments = useMemo(() => Boolean(node.body.trim()), [node.body]);
   const hasOutlineContent = Boolean(hasComments || node.knowledge || node.childIds.length);
   const showDivider = hasDivider && !previewTitle.trim() && !hasOutlineContent;
@@ -630,6 +588,7 @@ export const NodeRow = memo(function NodeRow({
           placeholder="Untitled"
           rows={1}
           onFocus={event => {
+            setTitleFocused(true);
             resizeTitleInput(event.currentTarget);
             inlineTags.refresh(event.currentTarget);
             if (!node.id.startsWith("temp-")) beginNodeEdit(node.id, "title", node.title);
@@ -688,6 +647,7 @@ export const NodeRow = memo(function NodeRow({
             commitMarkdownEdit(result.value, result.selectionStart, result.selectionEnd);
           }}
           onBlur={event => {
+            setTitleFocused(false);
             inlineTags.close();
             inlineTags.composing.current = false;
             onCompositionChange(false);
@@ -789,17 +749,15 @@ export const NodeRow = memo(function NodeRow({
             input.setSelectionRange(offset, offset);
           }}
         >
-          {previewTitle.trim() ? (
-            <TitleContent previewTitle={previewTitle} />
-          ) : showDivider ? (
+          {preview ?? (showDivider ? (
             <hr className="nodeDivider" aria-label="Dividing line" />
           ) : (
             <span className="nodeTitlePlaceholder">Untitled</span>
-          )}
+          ))}
         </div>
-        <div ref={titleMeasureRef} className="nodeTitleMeasure" aria-hidden="true">
-          {localTitle}
-        </div>
+        {titleFocused && (
+          <div ref={titleMeasureRef} className="nodeTitleMeasure" aria-hidden="true">{localTitle}</div>
+        )}
         {inlineTags.menu}
       </div>
       <RowControls node={node} actions={actions} previewTitle={previewTitle}
@@ -1089,9 +1047,7 @@ const RowControls = memo(function RowControls({ node, actions, previewTitle, men
               event.stopPropagation();
               openDatePicker();
             }}
-          >
-            <CalendarPlus size={17} />
-          </button>
+          />
         )}
       </div>
       <div className="nodeTags">
@@ -1141,12 +1097,8 @@ const RowControls = memo(function RowControls({ node, actions, previewTitle, men
           const bounds = event.currentTarget.getBoundingClientRect();
           openNodeContextMenu(bounds.left, bounds.bottom + 4);
         }}
-      >
-        <Ellipsis size={16} />
-      </button>
-      <button className="iconButton danger" type="button" title="Delete" onClick={() => onDelete()}>
-        <Trash2 size={15} />
-      </button>
+      />
+      <button className="iconButton danger" type="button" title="Delete" aria-label="Delete" onClick={() => onDelete()} />
     </>
   );
 });

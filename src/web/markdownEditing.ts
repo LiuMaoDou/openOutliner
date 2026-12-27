@@ -19,7 +19,7 @@ export type MarkdownTextColor = (typeof MARKDOWN_TEXT_COLORS)[number]["id"];
 
 const markdownTextColorIds = new Set<string>(MARKDOWN_TEXT_COLORS.map(color => color.id));
 const markdownTextColorClassNames = MARKDOWN_TEXT_COLORS.map(color => `markdownTextColor-${color.id}`);
-export const markdownSanitizeSchema = {
+export const markdownSanitizeSchema: typeof defaultSchema = {
   ...defaultSchema,
   tagNames: [...(defaultSchema.tagNames ?? []), "mark", "span"],
   attributes: {
