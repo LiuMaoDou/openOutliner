@@ -56,6 +56,9 @@ describe("offline database tasks", () => {
     remote.nodes.find(row => row.id === b.id)!.title = "From cloud"
     const pending = await databaseTasks.write(bytes, "PATCH", `/api/nodes/${a.id}`, { title: "Local" })
     const result = await databaseTasks.apply(pending.bytes, remote, initial.data ?? base, initial.changes)
+    const inFlight = await databaseTasks.apply(pending.bytes, remote, new Blob([JSON.stringify(base)]), [])
+    expect(inFlight.pending).toBe(1)
+    expect(inFlight.backup).toEqual(result.backup)
     expect(result.pending).toBe(1)
     expect(result.backup?.nodes.find(row => row.id === a.id)?.title).toBe("Local")
     expect(result.backup?.nodes.find(row => row.id === b.id)?.title).toBe("Second")
@@ -72,6 +75,10 @@ describe("offline database tasks", () => {
     const revision = await digestSnapshot(canonicalSnapshot(base))
     const delta = { version: 2 as const, changes: [], baseRevision: revision, revision }
     expect(await databaseTasks.decode(delta, structuredClone(base), revision)).toBeNull()
+    const packed = new Blob([JSON.stringify(base)])
+    expect(await databaseTasks.decode(delta, packed, revision)).toBeNull()
+    expect(await databaseTasks.decode(delta, packed, revision, true)).toMatchObject({ data: base, revision })
+    await expect(databaseTasks.decode({ ...delta, revision: "bad" }, packed, revision)).rejects.toThrow("checksum")
     await expect(databaseTasks.decode({ ...delta, revision: "bad" }, base, revision)).rejects.toThrow("checksum")
   })
 })

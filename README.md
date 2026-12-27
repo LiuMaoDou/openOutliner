@@ -155,6 +155,7 @@ npm run build
 - `npm run typecheck` validates backend and web TypeScript projects.
 - `npm test` runs the Vitest suite, including outline services, import/export, sync, authentication, offline caching, calendar behavior, and frontend regressions.
 - `npm run build` compiles the backend and production web bundle.
+- After building, run `python tests/browser_scroll.py --runs 4 --slowdown 2` with Python Playwright and Chromium installed. The [mobile scroll benchmark](tests/browser_scroll.py) uses 2,400 temporary notes and three sync requests per run. Compare frame intervals across builds on the same machine.
 - `npm run server` runs only the backend API.
 - `npm run mcp` starts the MCP server.
 

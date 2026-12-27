@@ -45,17 +45,20 @@ export function PrivacyScreen() {
       }
     }
 
+    const passiveActivity = (type: string) => type === "scroll" || type === "touchmove" || type === "wheel"
     const recordActivity = (event: Event) => {
       if (dialog.open) return
       // A throttled background timer must not be bypassed by the first click back.
-      if (Date.now() >= deadline) {
+      const now = Date.now()
+      if (now >= deadline) {
         checkDeadline()
         event.stopImmediatePropagation()
-        if (event.cancelable) event.preventDefault()
+        if (event.cancelable && !passiveActivity(event.type)) event.preventDefault()
         return
       }
-      deadline = Date.now() + IDLE_TIMEOUT_MS
-      checkDeadline()
+      // The existing timer checks the latest deadline when it fires.
+      // Don't tear it down and allocate another one on every scroll frame.
+      deadline = now + IDLE_TIMEOUT_MS
     }
 
     const unlock = (event: Event) => {
@@ -82,7 +85,7 @@ export function PrivacyScreen() {
     const preventDismiss = (event: Event) => event.preventDefault()
     window.addEventListener("keydown", guardKeyboard, true)
     for (const type of ACTIVITY_EVENTS) {
-      window.addEventListener(type, recordActivity, { capture: true })
+      window.addEventListener(type, recordActivity, { capture: true, passive: passiveActivity(type) })
     }
     window.addEventListener("focus", checkDeadline)
     window.addEventListener(PRIVACY_LOCK_EVENT, lock)

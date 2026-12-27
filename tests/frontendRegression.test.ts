@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { mobileRange } from "../src/web/VirtualOutlineList";
 import { computeVisibleIds, fromNestedTree, getSiblingIndex, isDescendant, moveNode, removeNodes, searchNodeIds, selectedNodeText, updateNode } from "../src/web/flatTree.js";
 import type { OutlineTreeNode } from "../src/web/api.js";
 import { getDueReminderCutoff, getDueReminderNodes } from "../src/web/dueTasks.js";
@@ -150,5 +151,17 @@ describe("large outline operations", () => {
     expect(Object.keys(next.nodes)).toEqual(["root"]);
     expect(next.nodes.root.childIds).toEqual([]);
     expect(state.nodes.root.childIds).toEqual(["deep-0"]);
+  });
+});
+
+describe("mobile virtual window", () => {
+  it("buffers rows in pairs without cutting off the first or last visible item", () => {
+    const range = (startIndex: number, endIndex: number, count = 100) =>
+      mobileRange({ startIndex, endIndex, count, overscan: 12 });
+    expect(range(0, 2, 3)).toEqual([0, 1, 2]);
+    expect(range(20, 34)).toEqual(range(21, 35));
+    expect(range(20, 34)).toEqual(Array.from({ length: 40 }, (_, i) => i + 8));
+    expect(range(85, 99).at(-1)).toBe(99);
+    expect(range(2, 5, 7)).toEqual([0, 1, 2, 3, 4, 5, 6]);
   });
 });

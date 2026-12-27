@@ -6,7 +6,8 @@ import { decodeEnvelope, type SyncEnvelope } from "../backend/shared/syncProtoco
 import { incomingRemovalConflicts } from "../backend/shared/syncSafety.js"
 import { draftPatch, type EditorDraft } from "./editorDrafts"
 import { checkLocal, openLocal } from "./localDatabase"
-import { StorageFailure } from "./storageHealth"
+import { needsStoredUpgrade, type StoredState } from "../backend/shared/storedState.js"
+import { openStore, readRecords, StorageFailure } from "./storageHealth"
 
 export async function digestSnapshot(value: string): Promise<string> {
   const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(value))
@@ -19,9 +20,45 @@ async function withDatabase<T>(bytes: Uint8Array | undefined, run: (local: Local
   try { return run(local) } finally { local.db.close() }
 }
 
-// These operations only work on disposable snapshots. IndexedDB, the draft
-// journal and all commits remain with the caller under the original Web Lock.
+// A Blob can cross the thread boundary without cloning thousands of rows.
+// Keep the exact request snapshot even if another tab writes during the fetch.
+type Baseline = Snapshot | Blob
+async function unpack(base: Baseline) {
+  return base instanceof Blob ? JSON.parse(await base.text()) as Snapshot : base
+}
+
+async function readActiveStore(name: string) {
+  // Only inspect an already initialized store, under the caller's data lock.
+  // Restricted worker storage, recovery and schema upgrades use the normal
+  // checked page path. Never write or keep a connection open in the worker.
+  if (typeof window !== "undefined") return
+  try {
+    const db = await openStore(name, { existingOnly: true })
+    try {
+      const { state, commits } = await readRecords<StoredState & { detached?: boolean }>(db)
+      if (state?.bytes && !state.conflict && !state.detached && !needsStoredUpgrade(state)) {
+        return { state, commits }
+      }
+    } finally { db.close() }
+  } catch { /* Let the page diagnose storage failures or retry on its connection. */ }
+}
+
+// Only the caller can commit a write or acknowledge a draft.
 export const databaseTasks = {
+  async storedStatus(name: string) {
+    const records = await readActiveStore(name)
+    if (!records) return
+    const { state, commits } = records
+    return { commits, pending: await databaseTasks.status(state.bytes, state.base, false) }
+  },
+  async storedSync(name: string) {
+    const records = await readActiveStore(name)
+    if (!records) return
+    const { state, commits } = records
+    const { changes, data } = await databaseTasks.prepare(state.bytes, state.base)
+    const base = new Blob([JSON.stringify(state.base)])
+    return { commits, revision: state.revision, changes, base, data: data ? new Blob([JSON.stringify(data)]) : base }
+  },
   read(bytes: Uint8Array, paths: string[]) {
     return withDatabase(bytes, ({ sql }) => {
       const service = new OutlinerService(sql)
@@ -69,13 +106,15 @@ export const databaseTasks = {
       return { changes, data: changes.length ? local : undefined }
     })
   },
-  async decode(envelope: SyncEnvelope, base: Snapshot | undefined, revision: string | undefined) {
+  async decode(envelope: SyncEnvelope, input: Baseline | undefined, revision: string | undefined, uploaded = false) {
+    const base = input && await unpack(input)
     const remote = await decodeEnvelope(envelope, base, revision, digestSnapshot)
-    // Object identity only holds within this thread. Signal a verified empty
-    // delta explicitly instead of sending the unchanged baseline back.
-    return base && remote.data === base ? null : remote
+    // An empty response after an upload still needs to be applied. Only
+    // skip the round trip when neither side has changes to acknowledge.
+    return !uploaded && base && remote.data === base ? null : remote
   },
-  apply(bytes: Uint8Array | undefined, remote: Snapshot, sent: Snapshot | undefined, changes: Change[]) {
+  async apply(bytes: Uint8Array | undefined, remote: Snapshot, original: Baseline | undefined, changes: Change[]) {
+    const sent = original && await unpack(original)
     return withDatabase(bytes, ({ db, sql }) => {
       const current = bytes ? snapshot(sql) : undefined
       let merged = remote

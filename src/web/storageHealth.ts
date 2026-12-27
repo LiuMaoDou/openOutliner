@@ -38,7 +38,7 @@ export function activateStore(name: string) {
   localStorage.setItem(activeKey, name);
 }
 
-export function openStore(name: string, onClosed?: () => void): Promise<IDBDatabase> {
+export function openStore(name: string, options: { onClosed?: () => void; existingOnly?: boolean } = {}): Promise<IDBDatabase> {
   return new Promise<IDBDatabase>((resolve, reject) => {
     const request = indexedDB.open(name, 1);
     let expired = false;
@@ -51,15 +51,15 @@ export function openStore(name: string, onClosed?: () => void): Promise<IDBDatab
     request.onblocked = () => fail(new DOMException("等待其他窗口释放数据库", "BlockedError"));
     request.onerror = () => fail(request.error ?? new Error("无法打开本机数据库"));
     request.onupgradeneeded = () => {
-      if (expired) request.transaction?.abort();
+      if (expired || options.existingOnly) request.transaction?.abort();
       else request.result.createObjectStore("state");
     };
     request.onsuccess = () => {
       clearTimeout(timer);
       const db = request.result;
       if (expired) { db.close(); return; }
-      db.onclose = () => onClosed?.();
-      db.onversionchange = () => { db.close(); onClosed?.(); };
+      db.onclose = () => options.onClosed?.();
+      db.onversionchange = () => { db.close(); options.onClosed?.(); };
       resolve(db);
     };
   }).catch(error => { throw new StorageFailure("打开 IndexedDB", error); });

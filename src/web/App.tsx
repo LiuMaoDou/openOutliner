@@ -2777,6 +2777,7 @@ export function App() {
               {visibleItemCount > 0 ? (
                 <VirtualOutlineList
                   ref={outlineListRef}
+                  compact={compactLayout}
                   listRef={virtualListRef}
                   count={visibleItemCount}
                   getScrollElement={getOutlineScrollElement}

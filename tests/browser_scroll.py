@@ -1,0 +1,136 @@
+"""Mobile scrolling benchmark. Run after npm run build with Python Playwright and Chromium.
+
+    python tests/browser_scroll.py --slowdown 2 --runs 4
+
+Use fresh browser contexts and a disposable loopback database. Compare the
+same machine across builds. Frame callbacks approximate UI responsiveness,
+not the physical refresh rate of a phone.
+"""
+import argparse
+import json
+import os
+from pathlib import Path
+import socket
+import sqlite3
+from statistics import median
+import subprocess
+import tempfile
+import time
+from playwright.sync_api import sync_playwright
+from browser_smoke import ROOT, request
+
+
+def seed(base, database):
+    workspaces = [request(base, '/api/workspaces')[0]]
+    for index in range(3):
+        workspaces.append(request(base, '/api/workspaces', {'name': f'Profile {index}'}))
+    db = sqlite3.connect(database)
+    try:
+        with db:
+            for k, workspace in enumerate(workspaces):
+                for i in range(600):
+                    title = f'Topic {k} session {i} ' + ('**Calculus**' if i % 4 == 0 else '微积分课程安排')
+                    if i % 5 == 1:
+                        title += ' 多行标题测试' * 5
+                    db.execute('''INSERT INTO nodes
+                        (id,workspace_id,parent_id,position,title,body,created_at,updated_at)
+                        VALUES (?,?,?,?,?,?,'2026-10-01T00:00:00.000Z','2026-10-01T00:00:00.000Z')''',
+                               (f'bench-{k}-{i}', workspace['id'], workspace['rootNodeId'], i,
+                                title, '教学内容和课堂笔记 Lesson outline. ' * 4))
+    finally:
+        db.close()
+
+
+def measure(browser, base, slowdown):
+    with browser.new_context(viewport={'width': 390, 'height': 800}, is_mobile=True,
+                             has_touch=True, service_workers='block') as context:
+        page = context.new_page()
+        errors = []
+        page.on('pageerror', lambda error: errors.append(str(error)))
+        page.goto(base)
+        page.locator('.nodeTitlePreview').first.wait_for()
+        page.evaluate('document.fonts.ready')
+        page.evaluate("navigator.locks.request('openoutliner-sync', () => {})")
+        page.wait_for_timeout(400)
+        session = context.new_cdp_session(page)
+        session.send('Emulation.setCPUThrottlingRate', {'rate': slowdown})
+        responses = []
+        page.on('response', lambda r: responses.append(r.status) if '/api/sync?' in r.url else None)
+        frames, gaps, tasks = page.evaluate("""() => new Promise(resolve => {
+          const surface = document.querySelector('.contentGrid')
+          const frames = [], tasks = []
+          const observer = new PerformanceObserver(list => tasks.push(...list.getEntries()))
+          observer.observe({type: 'longtask'})
+          let start, previous, gaps = 0, syncs = 0
+          function tick(now) {
+            start ??= now
+            if (previous !== undefined) frames.push(now - previous)
+            previous = now
+            const elapsed = now - start
+            const top = surface.getBoundingClientRect().top
+            const rows = surface.querySelectorAll('.virtualOutlineRow')
+            if (!rows.length || rows[rows.length - 1].getBoundingClientRect().bottom < top + surface.clientHeight - 5 ||
+                (surface.scrollTop > 190 && rows[0].getBoundingClientRect().top > top + 4)) gaps++
+            if (syncs < 3 && elapsed > 500 + syncs * 1600) {
+              window.dispatchEvent(new Event('online'))
+              syncs++
+            }
+            if (elapsed >= 5200) {
+              tasks.push(...observer.takeRecords())
+              observer.disconnect()
+              resolve([frames, gaps, tasks.length])
+              return
+            }
+            surface.scrollTop = 5800 * (1 - Math.abs(2 * elapsed / 5200 - 1))
+            requestAnimationFrame(tick)
+          }
+          requestAnimationFrame(tick)
+        })""")
+        page.evaluate("navigator.locks.request('openoutliner-sync', () => {})")
+        assert not errors, errors
+        assert responses == [200, 200, 200], f'Incomplete sync load: {responses}'
+        return dict(fps=round(1000 * len(frames) / sum(frames), 1),
+                    p95_ms=round(sorted(frames)[int(len(frames) * .95)], 1),
+                    worst_ms=round(max(frames), 1), long_tasks=tasks, uncovered_frames=gaps)
+
+
+def run(runs, slowdown):
+    with tempfile.TemporaryDirectory() as directory:
+        with socket.socket() as probe:
+            probe.bind(('127.0.0.1', 0))
+            port = probe.getsockname()[1]
+        base = f'http://127.0.0.1:{port}'
+        database = Path(directory) / 'scroll.sqlite'
+        env = dict(os.environ, OPENOUTLINER_HOST='127.0.0.1', OPENOUTLINER_PORT=str(port),
+                   OPENOUTLINER_DB=str(database), NODE_ENV='test')
+        env.pop('OPENOUTLINER_PASSWORD', None)
+        server = subprocess.Popen(['node', 'dist/backend/server/index.js'], cwd=ROOT, env=env)
+        try:
+            for _ in range(100):
+                try:
+                    request(base, '/api/health')
+                    break
+                except OSError:
+                    time.sleep(.1)
+            seed(base, database)
+            with sync_playwright() as playwright:
+                browser = playwright.chromium.launch(executable_path=os.getenv('OO_CHROMIUM_PATH'))
+                results = []
+                for _ in range(runs):
+                    results.append(measure(browser, base, slowdown))
+                    print(json.dumps(results[-1]), flush=True)
+                browser.close()
+                print('Median', json.dumps({k: median(r[k] for r in results) for k in results[0]}))
+        finally:
+            server.terminate()
+            server.wait(timeout=5)
+
+
+if __name__ == '__main__':
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--runs', type=int, default=4)
+    parser.add_argument('--slowdown', type=float, default=2)
+    args = parser.parse_args()
+    if args.runs < 1 or args.slowdown < 1:
+        parser.error('runs and slowdown must be at least 1')
+    run(args.runs, args.slowdown)

@@ -218,19 +218,24 @@ export async function flushAllNodeDrafts() {
 let storage: Promise<IDBDatabase> | undefined;
 function store() {
   assertActive();
-  return storage ??= openStore(currentStore, () => { storage = undefined; }).catch(error => {
+  return storage ??= openStore(currentStore, { onClosed: () => { storage = undefined; } }).catch(error => {
     storage = undefined;
     throw error;
   });
 }
 
-async function read(): Promise<Saved | undefined> {
-  const storage = await store();
-  const { state, commits } = await readRecords<Saved>(storage);
+function acceptStoreRead(commits: string[]) {
+  assertActive();
   committedRestores = new Set(commits);
   if (currentStore === defaultStore && localStorage.getItem(knownStore)?.startsWith(defaultStore + "-")) {
     throw new DOMException("上次使用的恢复副本标记缺失，请核对数据后恢复。", "InvalidStateError");
   }
+}
+
+async function read(): Promise<Saved | undefined> {
+  const storage = await store();
+  const { state, commits } = await readRecords<Saved>(storage);
+  acceptStoreRead(commits);
   if (state === undefined) {
     if (currentStore !== defaultStore || localStorage.getItem(knownStore) || journal?.list().length || creations?.list().length) {
       throw new DOMException("曾使用的本机数据已缺失，请核对备份后恢复。", "NotFoundError");
@@ -286,12 +291,21 @@ channel?.addEventListener("message", () => {
   void refreshStatus().catch(error => report({ localSaveError: diagnose(error).advice }));
 });
 let cloudReachable: boolean | undefined;
-function publishLocalStatus(state: Saved, count: number) {
+function publishLocalStatus(state: Pick<Saved, "detached" | "conflict">, count: number) {
   updateDraftStatus();
   report({ ready: true, detached: state.detached, pending: count, conflict: state.conflict?.conflicts, text: state.detached ? "本机恢复副本 · 已暂停同步" : state.conflict ? "同步冲突 · 本机修改已保留" : status.draftConflicts?.length ? "编辑冲突 · 两份内容已保留" : status.drafts ? "编辑草稿已保留 · 等待写入本机数据库" : count ? `已保存到本机 · ${count} 条待同步` : !(cloudReachable ?? navigator.onLine) ? "离线 · 数据已保存在本机" : status.error ? "已保存到本机 · 等待连接云端" : "已同步" });
 }
 async function refreshStatus(check = false) {
   await locked(async () => {
+    if (!check && status.ready) {
+      assertActive();
+      const summary = await runDatabase("storedStatus", currentStore);
+      if (summary) {
+        acceptStoreRead(summary.commits);
+        publishLocalStatus({}, summary.pending);
+        return;
+      }
+    }
     const state = await read();
     if (!state) return;
     const pending = await runDatabase("status", state.bytes, state.base, check);
@@ -404,6 +418,14 @@ export async function synchronize(): Promise<void> {
       // A failed draft save must not hold back changes already committed to IndexedDB.
       await flushAllNodeDrafts().catch(() => {});
       const sent = await locked(async () => {
+        if (status.ready) {
+          assertActive();
+          const prepared = await runDatabase("storedSync", currentStore);
+          if (prepared) {
+            acceptStoreRead(prepared.commits);
+            return { paused: false, ...prepared } as const;
+          }
+        }
         const state = await read();
         if (!state) return undefined;
         if (state.detached || state.conflict) return { paused: true } as const;
@@ -432,7 +454,7 @@ export async function synchronize(): Promise<void> {
       let decoded: FullEnvelope | null;
       try {
         decoded = envelope.version === 1 ? envelope
-          : await runDatabase("decode", envelope, sent?.base, sent?.revision);
+          : await runDatabase("decode", envelope, sent?.base, sent?.revision, changes.length > 0);
       } catch {
         // A failed delta never modifies local data. The upload, if any, was
         // already acknowledged; request an authoritative full snapshot.
@@ -442,14 +464,13 @@ export async function synchronize(): Promise<void> {
         if (full.version !== 1) throw new Error("同步协议不兼容，本机数据已保留。");
         decoded = full;
       }
-      if (!decoded && !changes.length) {
+      if (!decoded) {
         // A verified empty delta needs no merge. Include edits made in flight.
         report({ needsLogin: false, error: undefined });
         await refreshStatus();
         return;
       }
-      const remote = decoded ?? (sent && { data: sent.base, revision: sent.revision });
-      if (!remote) throw new Error("同步基准不可用，本机数据已保留。");
+      const remote = decoded;
       let remoteChanged = false;
       const firstLoad = !status.ready;
       const applied = await locked(async () => {

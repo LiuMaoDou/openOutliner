@@ -19,6 +19,17 @@ describe("local database diagnosis", () => {
     expect(failure.stage).toBe("打开 IndexedDB");
   });
 
+  it("does not create a missing store from a worker read", async () => {
+    const abort = vi.fn();
+    const request = { transaction: { abort }, error: new DOMException("Missing", "AbortError") } as unknown as IDBOpenDBRequest;
+    vi.stubGlobal("indexedDB", { open: () => request });
+    const result = openStore("test", { existingOnly: true });
+    request.onupgradeneeded?.(new Event("upgradeneeded") as IDBVersionChangeEvent);
+    expect(abort).toHaveBeenCalledOnce();
+    request.onerror?.(new Event("error"));
+    await expect(result).rejects.toMatchObject({ cause: { name: "AbortError" } });
+  });
+
   it.each(["blocked", "timeout"])("rejects %s and closes a late successful handle", async mode => {
     vi.useFakeTimers();
     const request = { result: { close: vi.fn() } } as unknown as IDBOpenDBRequest;

@@ -47,6 +47,26 @@ def offline_editor_check(browser, base, workspace, node):
         page.wait_for_function('navigator.serviceWorker.controller !== null')
         page.evaluate("navigator.locks.request('openoutliner-sync', () => {})")
         assert 'apply' in page.evaluate('completedTasks')
+        # An unchanged sync must verify both revisions and refresh status
+        # without deserializing the entire database on the UI thread.
+        count = page.evaluate("""async () => {
+          const get = IDBObjectStore.prototype.get
+          let reads = 0
+          IDBObjectStore.prototype.get = function(key) {
+            if (key === 'current') reads++
+            return get.call(this, key)
+          }
+          window.completedTasks = []
+          try {
+            window.dispatchEvent(new Event('online'))
+            await navigator.locks.request('openoutliner-sync', () => {})
+            return reads
+          } finally {
+            IDBObjectStore.prototype.get = get
+          }
+        }""")
+        assert count == 0
+        assert {'storedSync', 'decode', 'storedStatus'}.issubset(page.evaluate('completedTasks'))
         context.set_offline(True)
         page.reload()
         page.locator('.nodeRow').first.wait_for()
@@ -189,6 +209,26 @@ def mobile_touch_check(browser, base):
         title.tap()
         expect(page.locator('.workspaceTitleInput')).to_have_value(name)
         expect(page.locator('.sidebar')).not_to_be_visible()
+        # Scrolling extends the existing lock deadline. If the timer is
+        # suspended, the first input after expiry must still be intercepted.
+        assert page.evaluate("""() => {
+          const now = Date.now
+          const start = now()
+          const dialog = document.querySelector('dialog.privacyScreen')
+          try {
+            Date.now = () => start + 240000
+            window.dispatchEvent(new Event('scroll'))
+            Date.now = () => start + 310000
+            window.dispatchEvent(new Event('scroll'))
+            if (dialog.open) return false
+            Date.now = () => start + 611000
+            const event = new PointerEvent('pointerdown', { cancelable: true })
+            window.dispatchEvent(event)
+            return dialog.open && event.defaultPrevented
+          } finally { Date.now = now }
+        }""")
+        page.keyboard.press('Enter')
+        expect(page.locator('dialog.privacyScreen')).not_to_be_visible()
 
 
 def system_drop_check(browser, base):
@@ -538,7 +578,10 @@ def database_recovery(browser, base, node):
         expect(stale.get_by_role('alert')).to_contain_text('其他窗口已切换数据库')
         stale.close()
         page.reload()
-        page.locator('.syncIndicator').click()
+        # Wait for the real sidebar: the loading screen has a temporary
+        # sync button that disappears when local verification finishes.
+        row(page, node).wait_for(state='visible')
+        page.locator('.sidebar .syncIndicator').click()
         expect(page.get_by_role('status')).to_contain_text('已暂停同步')
         page.evaluate("window.dispatchEvent(new Event('focus'))")
         assert not calls
