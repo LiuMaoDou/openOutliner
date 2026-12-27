@@ -1,12 +1,62 @@
 import { describe, expect, it } from "vitest";
 import { mobileRange } from "../src/web/VirtualOutlineList";
-import { createOutlineSearch, computeVisibleIds, fromNestedTree, getSiblingIndex, isDescendant, moveNode, removeNodes, searchNodeIds, selectedNodeText, updateNode } from "../src/web/flatTree.js";
+import { createOutlineSearch, computeVisibleIds, fromNestedTree, getNode, hasNode, getSiblingIndex, isDescendant, moveNode, removeNodes, searchNodeIds, selectedNodeText, updateNode } from "../src/web/flatTree.js";
 import type { OutlineTreeNode } from "../src/web/api.js";
 import { getDueReminderCutoff, getDueReminderNodes } from "../src/web/dueTasks.js";
 
 const node = (id: string, title: string, children: OutlineTreeNode[] = [], patch: Partial<OutlineTreeNode> = {}): OutlineTreeNode => ({
   id, title, children, workspaceId: "system:today", parentId: null, position: 0,
   body: "", knowledge: null, dueDate: null, done: false, collapsed: false, createdAt: "", updatedAt: "", tags: [], fieldValues: [], ...patch
+});
+
+describe("single-row snapshots", () => {
+  it("edits without enumerating the index and preserves dated rows and older snapshots", () => {
+    const cutoff = "2026-12-27";
+    const { state } = fromNestedTree(node("root", "", [
+      node("Aa", "Before", [], { dueDate: cutoff }), node("BB", "Other"), node("untouched", "Still here")
+    ]));
+    let scans = 0;
+    state.nodes = new Proxy(state.nodes, {
+      ownKeys(target) { scans++; return Reflect.ownKeys(target); }
+    });
+    // Aa and BB collide in the same bucket. Neither edit may clobber the other.
+    const first = updateNode(state, "Aa", { title: "After" });
+    const second = updateNode(first, "BB", { body: "Comment", dueDate: cutoff });
+    const third = updateNode(second, "Aa", { dueDate: null });
+    expect(getNode(first, "BB")?.body).toBe("");
+    expect(getNode(second, "BB")?.body).toBe("Comment");
+    expect(getNode(second, "Aa")?.title).toBe("After");
+    expect(getNode(third, "untouched")).toBe(getNode(state, "untouched"));
+    expect(getNode(third, "Aa")?.childIds).toBe(getNode(state, "Aa")?.childIds);
+    expect(getDueReminderNodes(state, cutoff).map(row => row.title)).toEqual(["Before"]);
+    expect(getDueReminderNodes(second, cutoff).map(row => row.title)).toEqual(["After", "Other"]);
+    expect(getDueReminderNodes(third, cutoff).map(row => row.title)).toEqual(["Other"]);
+    expect(getDueReminderNodes(updateNode(third, "BB", { done: true }), cutoff)).toEqual([]);
+    expect(searchNodeIds(third, "comment")).toEqual(["BB"]);
+    expect(updateNode(third, "BB", { body: "Comment" })).toBe(third);
+    expect(updateNode(third, "missing", { body: "Never" })).toBe(third);
+    expect(scans).toBe(0);
+    const moved = moveNode(third, "BB", "Aa", 0);
+    expect(scans).toBe(1);
+    expect(getNode(moved, "BB")).toMatchObject({ body: "Comment", parentId: "Aa" });
+    expect(getNode(third, "BB")?.parentId).toBe("root");
+    expect(hasNode(removeNodes(moved, ["Aa"]), "BB")).toBe(false);
+    expect(structuredClone(third).nodes.BB.body).toBe("Comment");
+    expect(JSON.parse(JSON.stringify(second)).nodes.Aa.title).toBe("After");
+    expect(Object.keys(third.nodes)).toEqual(["root", "Aa", "BB", "untouched"]);
+  });
+
+  it("bounds lookup depth across long typing sessions and independent edits", () => {
+    const { state } = fromNestedTree(node("root", "", Array.from({ length: 1000 }, (_, i) => node(String(i), ""))));
+    let latest = state;
+    for (let i = 0; i < 10000; i++) latest = updateNode(latest, String(i % 1000), { title: String(i) });
+    for (let i = 0; i < 1000; i++) {
+      expect(getNode(latest, String(i))?.title).toBe(String(9000 + i));
+      expect(getNode(state, String(i))?.title).toBe("");
+    }
+    expect(getNode(latest, "root")).toBe(getNode(state, "root"));
+    expect(Object.values(latest.nodes)).toHaveLength(1001);
+  });
 });
 
 describe("due reminders", () => {

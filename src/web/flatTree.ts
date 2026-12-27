@@ -2,7 +2,7 @@
  * Flat tree data structure with O(1) node lookup.
  *
  * Instead of a deeply nested OutlineTreeNode tree, we maintain:
- * - nodes: Record<string, FlatNode>  — O(1) lookup by id
+ * - getNode(state, id) for point reads, state.nodes for bulk operations
  * - rootId: string                   — the root node id
  * Visible IDs are computed separately for virtual scrolling.
  */
@@ -32,6 +32,45 @@ export interface FlatTreeState {
   rootId: string;
 }
 
+// Field edits share the last structural snapshot. Copy one sparse bucket
+// and the directory, never a chain of earlier versions. Full enumeration,
+// serialization and structural operations still see an ordinary record.
+interface Edits {
+  base: FlatTreeState["nodes"];
+  buckets: Map<string, FlatNodeData>[];
+}
+const edits = new WeakMap<FlatTreeState, Edits>();
+
+function bucketIndex(id: string): number {
+  let hash = 0;
+  for (let i = 0; i < id.length; i++) hash = (hash * 31 + id.charCodeAt(i)) & 255;
+  return hash;
+}
+
+function materialize({ base, buckets }: Edits): FlatTreeState["nodes"] {
+  const nodes = { ...base };
+  for (const bucket of buckets) {
+    if (bucket) for (const [id, node] of bucket) nodes[id] = node;
+  }
+  return nodes;
+}
+
+// Only dated rows can affect reminders. Structural changes invalidate the
+// index, while edits that preserve membership can reuse it across snapshots.
+const datedIds = new WeakMap<FlatTreeState, readonly string[]>();
+
+export function getDatedNodeIds(state: FlatTreeState): readonly string[] {
+  const cached = datedIds.get(state);
+  if (cached) return cached;
+  const ids: string[] = [];
+  const base = edits.get(state)?.base ?? state.nodes;
+  for (const id in base) {
+    if (id !== state.rootId && getNode(state, id)?.dueDate != null) ids.push(id);
+  }
+  datedIds.set(state, ids);
+  return ids;
+}
+
 // ─── Conversion ───────────────────────────────────────────────────
 
 /** Convert a nested OutlineTreeNode (from API) into FlatTreeState + visible IDs */
@@ -39,7 +78,8 @@ export function fromNestedTree(root: OutlineTreeNode): {
   state: FlatTreeState;
   visibleIds: string[];
 } {
-  const nodes: Record<string, FlatNodeData> = {};
+  const nodes: Record<string, FlatNodeData> = Object.create(null);
+  const dated: string[] = [];
   const visibleIds: string[] = [];
 
   const stack = [{ node: root, parentId: null as string | null, visible: true }];
@@ -48,6 +88,7 @@ export function fromNestedTree(root: OutlineTreeNode): {
     const { children, ...rest } = node;
     const childIds = children.map(c => c.id);
     nodes[node.id] = { ...rest, parentId, childIds };
+    if (parentId !== null && node.dueDate != null) dated.push(node.id);
     if (parentId !== null && visible) visibleIds.push(node.id);
     // The synthetic workspace root is never displayed or expandable.
     const childVisible = visible && (parentId === null || !node.collapsed);
@@ -56,7 +97,9 @@ export function fromNestedTree(root: OutlineTreeNode): {
     }
   }
 
-  return { state: { nodes, rootId: root.id }, visibleIds };
+  const state = { nodes, rootId: root.id };
+  datedIds.set(state, dated);
+  return { state, visibleIds };
 }
 
 // ─── Visible ID Computation ───────────────────────────────────────
@@ -64,14 +107,14 @@ export function fromNestedTree(root: OutlineTreeNode): {
 /** Compute visible IDs from flat state. Only called on structural changes. */
 export function computeVisibleIds(state: FlatTreeState): string[] {
   const ids: string[] = [];
-  const root = state.nodes[state.rootId];
+  const root = getNode(state, state.rootId);
   if (!root) return ids;
 
   const stack = [...root.childIds].reverse();
   while (stack.length) {
     const id = stack.pop()!;
     ids.push(id);
-    const node = state.nodes[id];
+    const node = getNode(state, id);
     if (node && !node.collapsed) {
       for (let index = node.childIds.length - 1; index >= 0; index -= 1) stack.push(node.childIds[index]);
     }
@@ -83,8 +126,8 @@ export function computeVisibleIds(state: FlatTreeState): string[] {
 export function selectedNodeText(state: FlatTreeState, selectedIds: Iterable<string>): string {
   const selected = new Set(selectedIds);
   return computeVisibleIds(state)
-    .filter(id => selected.has(id) && state.nodes[id])
-    .map(id => state.nodes[id].title)
+    .filter(id => selected.has(id) && hasNode(state, id))
+    .map(id => getNode(state, id)!.title)
     .join("\n");
 }
 
@@ -110,7 +153,7 @@ export function createOutlineSearch() {
     }
     if (previous?.state === state && previous.query === normalized) return previous.ids;
     const ids = previous?.state === state && normalized.startsWith(previous.query)
-      ? previous.ids.filter(id => matches(state.nodes[id], normalized, cache))
+      ? previous.ids.filter(id => matches(getNode(state, id)!, normalized, cache))
       : searchNodeIds(state, query, cache);
     previous = { state, query: normalized, ids };
     return ids;
@@ -125,7 +168,7 @@ export function searchNodeIds(state: FlatTreeState, query: string, cache?: WeakM
   const stack = [state.rootId];
   while (stack.length) {
     const id = stack.pop()!;
-    const node = state.nodes[id];
+    const node = getNode(state, id);
     if (!node) continue;
     if (id !== state.rootId && matches(node, normalized, cache)) ids.push(id);
     for (let index = node.childIds.length - 1; index >= 0; index -= 1) stack.push(node.childIds[index]);
@@ -133,10 +176,11 @@ export function searchNodeIds(state: FlatTreeState, query: string, cache?: WeakM
   return ids;
 }
 
-// ─── Immutable mutations (copy the node map once per operation) ────────
+// ─── Immutable mutations ────────
 
 function cloneState(state: FlatTreeState): FlatTreeState {
-  return { nodes: { ...state.nodes }, rootId: state.rootId };
+  const index = edits.get(state);
+  return { nodes: index ? materialize(index) : { ...state.nodes }, rootId: state.rootId };
 }
 
 function cloneNode(state: FlatTreeState, id: string): void {
@@ -157,15 +201,26 @@ export function updateNode(
   id: string,
   patch: Partial<FlatNodeData>
 ): FlatTreeState {
-  const node = state.nodes[id];
+  const node = getNode(state, id);
   if (!node || (Object.keys(patch) as (keyof FlatNodeData)[]).every(key => Object.is(node[key], patch[key]))) return state;
-  return {
-    ...state,
-    nodes: {
-      ...state.nodes,
-      [id]: { ...node, ...patch },
-    },
+  const previous = edits.get(state);
+  const buckets = previous?.buckets.slice() ?? [];
+  const slot = bucketIndex(id);
+  const updated = { ...node, ...patch };
+  buckets[slot] = new Map(buckets[slot]).set(id, updated);
+  const index = { base: previous?.base ?? state.nodes, buckets };
+  let record: FlatTreeState["nodes"] | undefined;
+  const next = {
+    rootId: state.rootId,
+    get nodes() { return record ??= materialize(index); }
   };
+  edits.set(next, index);
+  const dated = datedIds.get(state);
+  if (dated) {
+    if (id === state.rootId || (node.dueDate == null) === (updated.dueDate == null)) datedIds.set(next, dated);
+    else datedIds.set(next, updated.dueDate == null ? dated.filter(item => item !== id) : [...dated, id]);
+  }
+  return next;
 }
 
 export function insertNode(
@@ -174,7 +229,7 @@ export function insertNode(
   node: FlatNodeData,
   position: number
 ): FlatTreeState {
-  if (!state.nodes[parentId]) return state;
+  if (!hasNode(state, parentId)) return state;
   const next = cloneState(state);
   cloneNode(next, parentId);
   const parent = next.nodes[parentId];
@@ -194,10 +249,10 @@ export function removeNode(
 
 /** Delete a selection and its subtrees with one immutable map copy. */
 export function removeNodes(state: FlatTreeState, ids: Iterable<string>): FlatTreeState {
-  const deletingIds = getTopLevelNodeIds(state, ids).filter(id => state.nodes[id].parentId);
+  const deletingIds = getTopLevelNodeIds(state, ids).filter(id => getParentId(state, id));
   if (!deletingIds.length) return state;
   const next = cloneState(state);
-  const parentIds = new Set(deletingIds.map(id => state.nodes[id].parentId!));
+  const parentIds = new Set(deletingIds.map(id => getParentId(state, id)!));
   const stack = [...deletingIds];
   while (stack.length) {
     const id = stack.pop()!;
@@ -219,9 +274,9 @@ export function replaceNode(
   id: string,
   replacement: FlatNodeData
 ): FlatTreeState {
-  const current = state.nodes[id];
+  const current = getNode(state, id);
   if (!current) return state;
-  if (id !== replacement.id && state.nodes[replacement.id]) return state;
+  if (id !== replacement.id && hasNode(state, replacement.id)) return state;
 
   const next = cloneState(state);
   const replacementParentId = replacement.parentId ?? current.parentId;
@@ -261,9 +316,9 @@ export function moveNode(
   newParentId: string,
   position: number
 ): FlatTreeState {
-  const node = state.nodes[id];
+  const node = getNode(state, id);
   if (!node || id === state.rootId || id === newParentId) return state;
-  if (!node.parentId || !state.nodes[newParentId]) return state;
+  if (!node.parentId || !hasNode(state, newParentId)) return state;
 
   // Check if newParent is a descendant of node (circular move)
   if (isDescendant(state, id, newParentId)) return state;
@@ -285,13 +340,13 @@ export function moveNode(
 }
 
 export function getTopLevelNodeIds(state: FlatTreeState, ids: Iterable<string>): string[] {
-  const uniqueIds = [...new Set(ids)].filter(id => id !== state.rootId && !!state.nodes[id]);
+  const uniqueIds = [...new Set(ids)].filter(id => id !== state.rootId && hasNode(state, id));
   const selectedIds = new Set(uniqueIds);
   return uniqueIds.filter(id => {
-    let parentId = state.nodes[id]?.parentId;
+    let parentId = getParentId(state, id);
     while (parentId) {
       if (selectedIds.has(parentId)) return false;
-      parentId = state.nodes[parentId]?.parentId ?? null;
+      parentId = getParentId(state, parentId);
     }
     return true;
   });
@@ -304,14 +359,14 @@ export function moveNodes(
   position: number
 ): FlatTreeState {
   const movingIds = getTopLevelNodeIds(state, ids);
-  const newParent = state.nodes[newParentId];
+  const newParent = getNode(state, newParentId);
   if (movingIds.length === 0 || !newParent) return state;
   if (movingIds.some(id => id === newParentId || isDescendant(state, id, newParentId))) return state;
 
   const movingIdSet = new Set(movingIds);
   const affectedParentIds = new Set<string>([newParentId]);
   for (const id of movingIds) {
-    const parentId = state.nodes[id]?.parentId;
+    const parentId = getParentId(state, id);
     if (!parentId) return state;
     affectedParentIds.add(parentId);
   }
@@ -333,12 +388,12 @@ export function moveNodes(
   return next;
 }
 
-function getFlatNodeDepth(state: FlatTreeState, id: string): number {
+export function getFlatNodeDepth(state: FlatTreeState, id: string): number {
   let depth = 0;
-  let current = state.nodes[id];
+  let current = getNode(state, id);
   while (current?.parentId && current.parentId !== state.rootId) {
     depth += 1;
-    current = state.nodes[current.parentId];
+    current = getNode(state, current.parentId);
   }
   return depth;
 }
@@ -350,17 +405,17 @@ export function getIndentTargetId(
   currentId: string
 ): string | undefined {
   const currentIndex = visibleIds.indexOf(currentId);
-  const current = state.nodes[currentId];
+  const current = getNode(state, currentId);
   if (!current || currentIndex <= 0 || currentId === state.rootId) return undefined;
 
   const currentDepth = getFlatNodeDepth(state, currentId);
-  let candidate = state.nodes[visibleIds[currentIndex - 1]];
+  let candidate = getNode(state, visibleIds[currentIndex - 1]);
   if (!candidate) return undefined;
 
   let candidateDepth = getFlatNodeDepth(state, candidate.id);
   if (candidateDepth < currentDepth) return undefined;
   while (candidate.parentId && candidateDepth > currentDepth) {
-    candidate = state.nodes[candidate.parentId];
+    candidate = getNode(state, candidate.parentId);
     if (!candidate) return undefined;
     candidateDepth -= 1;
   }
@@ -373,39 +428,40 @@ export function moveNodeInside(
   id: string,
   newParentId: string
 ): FlatTreeState {
-  const parent = state.nodes[newParentId];
+  const parent = getNode(state, newParentId);
   if (!parent) return state;
   const expanded = parent.collapsed ? updateNode(state, newParentId, { collapsed: false }) : state;
-  const currentParent = expanded.nodes[newParentId];
-  return moveNode(expanded, id, newParentId, currentParent.childIds.length);
+  return moveNode(expanded, id, newParentId, parent.childIds.length);
 }
 
 // ─── Queries ──────────────────────────────────────────────────────
 
 export function getNode(state: FlatTreeState, id: string): FlatNodeData | undefined {
-  return state.nodes[id];
+  const index = edits.get(state);
+  const base = index?.base ?? state.nodes;
+  return Object.hasOwn(base, id) ? index?.buckets[bucketIndex(id)]?.get(id) ?? base[id] : undefined;
 }
 
 export function getParentId(state: FlatTreeState, id: string): string | null {
-  return state.nodes[id]?.parentId ?? null;
+  return getNode(state, id)?.parentId ?? null;
 }
 
 export function getSiblingIndex(state: FlatTreeState, id: string): number | undefined {
   const parentId = getParentId(state, id);
-  const index = parentId ? state.nodes[parentId]?.childIds.indexOf(id) : undefined;
+  const index = parentId ? getNode(state, parentId)?.childIds.indexOf(id) : undefined;
   return index === -1 ? undefined : index;
 }
 
 export function isDescendant(state: FlatTreeState, ancestorId: string, id: string): boolean {
-  if (!state.nodes[ancestorId]) return false;
-  let parentId = state.nodes[id]?.parentId;
+  if (!hasNode(state, ancestorId)) return false;
+  let parentId = getParentId(state, id);
   while (parentId) {
     if (parentId === ancestorId) return true;
-    parentId = state.nodes[parentId]?.parentId;
+    parentId = getParentId(state, parentId);
   }
   return false;
 }
 
 export function hasNode(state: FlatTreeState, id: string): boolean {
-  return id in state.nodes;
+  return Object.hasOwn(edits.get(state)?.base ?? state.nodes, id);
 }

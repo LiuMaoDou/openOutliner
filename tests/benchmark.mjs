@@ -8,7 +8,7 @@ import { SyncService } from "../dist/backend/services/sync.js"
 import { migrate } from "../dist/backend/shared/schema.js"
 import { snapshot, replaceSnapshot, changesBetween } from "../dist/backend/shared/sync.js"
 import { sqlJsAdapter } from "../src/web/sqlJsAdapter.ts"
-import { createOutlineSearch, fromNestedTree, searchNodeIds } from "../src/web/flatTree.ts"
+import { createOutlineSearch, fromNestedTree, getNode, searchNodeIds, updateNode } from "../src/web/flatTree.ts"
 
 const SQL = await initSqlJs()
 const count = Number(process.argv[2] ?? 10000)
@@ -75,6 +75,22 @@ try {
   compare("server unchanged incremental poll", () => poll(false), () => poll(true), 7)
 
   const { state } = fromNestedTree(service.getTree(workspace.rootNodeId))
+  const target = state.nodes[state.rootId].childIds[0]
+  function edit(incremental) {
+    let current = state
+    const elapsed = timed(() => {
+      for (let i = 0; i < 8; i++) {
+        const title = "连续输入数学笔记".slice(0, i + 1)
+        current = incremental ? updateNode(current, target, { title }) : {
+          ...current, nodes: { ...current.nodes, [target]: { ...current.nodes[target], title } }
+        }
+      }
+    })
+    assert.equal(getNode(current, target).title, "连续输入数学笔记")
+    assert.equal(getNode(current, state.rootId), getNode(state, state.rootId))
+    return elapsed
+  }
+  compare("eight single-node state updates", () => edit(false), () => edit(true), 11)
   const cache = new WeakMap()
   const search = createOutlineSearch()
   const prefix = "微积分"
