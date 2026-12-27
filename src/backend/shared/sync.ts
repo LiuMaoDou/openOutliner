@@ -28,8 +28,11 @@ export function snapshot(db: SqlDatabase): Snapshot {
 export function countPendingChanges(db: SqlDatabase, base: Snapshot): number {
   let count = 0;
   for (const table of tables) {
-    const remaining = new Map(base[table].map(row => [rowKey(table, row), row]));
-    for (const row of db.prepare(`SELECT * FROM ${table}`).all() as Row[]) {
+    const remaining = new Map<string, Row>();
+    for (const row of base[table]) remaining.set(rowKey(table, row), row);
+    const statement = db.prepare(`SELECT * FROM ${table}`);
+    const rows = statement.iterate?.() ?? statement.all();
+    for (const row of rows as Iterable<Row>) {
       const key = rowKey(table, row);
       if (!equal(remaining.get(key), row)) count++;
       remaining.delete(key);

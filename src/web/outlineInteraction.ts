@@ -73,6 +73,8 @@ export class NodeCompositionTracker {
 }
 
 export function resizeTitleInput(input: HTMLTextAreaElement) {
+  // Native sizing avoids a synchronous style change + layout on each key.
+  if (typeof CSS !== "undefined" && CSS.supports("field-sizing", "content")) return;
   const currentHeight = input.style.height;
   input.style.height = "auto";
   const nextHeight = `${input.scrollHeight}px`;

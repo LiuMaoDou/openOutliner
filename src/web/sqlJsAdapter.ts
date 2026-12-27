@@ -9,22 +9,21 @@ export function sqlJsAdapter(db: Database): SqlDatabase {
   return {
     exec: sql => { db.run(sql) },
     prepare: sql => ({
-      all(...values) {
+      *iterate(...values: SqlValue[]) {
         const statement = db.prepare(sql)
         try {
           statement.bind(bindings(values))
           // Fetch column names once per result set, not once per row across WASM.
           const names = statement.getColumnNames()
-          const rows: Record<string, unknown>[] = []
           while (statement.step()) {
             const values = statement.get()
             const row: Record<string, unknown> = {}
             for (let i = 0; i < names.length; i++) row[names[i]] = values[i]
-            rows.push(row)
+            yield row
           }
-          return rows
         } finally { statement.free() }
       },
+      all(...values) { return Array.from(this.iterate!(...values)) },
       get(...values) {
         const statement = db.prepare(sql)
         try {

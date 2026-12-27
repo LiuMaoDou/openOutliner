@@ -123,6 +123,10 @@ The sidebar displays only the semantic package version. The CLI reads its versio
 
 The web app runs outline operations against a local SQLite database saved in IndexedDB. After the first successful load and production app-cache setup, supported browsers can reopen and edit offline.
 
+For active databases of at least 1 MiB, the next full save can switch local storage to 64 KiB blocks. Normal edits then commit only changed SQLite blocks and their version map in one transaction. A failed commit leaves the previous version intact and keeps the editing draft available for retry. The server database and JSON recovery format are unchanged.
+
+**Before downgrading**, export a recovery backup from the updated app. Older builds cannot read the block format. If a stale tab reports missing local data after an update, close it and reopen the current build without clearing site storage.
+
 Optional self-hosting adds password-protected access and synchronization between your devices. Independent record/field changes merge automatically; conflicting edits pause synchronization for review. The **备份与恢复** (Backup and recovery) panel lets you download all workspaces as a JSON recovery backup, restore a backup, review retained editing drafts, and open **冲突记录** (Conflict history).
 
 - **System → 冲突记录** shows pending conflicts and local history. When possible, choose the title, note or knowledge text per field and merge unrelated edits. Structural conflicts require reviewing both versions. Whole-dataset replacement can overwrite unrelated edits.
@@ -158,6 +162,7 @@ npm run build
 - `npm test` runs the Vitest suite, including outline services, import/export, sync, authentication, offline caching, calendar behavior, and frontend regressions.
 - `npm run build` compiles the backend and production web bundle.
 - After building, run `node tests/benchmark.mjs 10000` with Node 26. The [in-memory benchmark](tests/benchmark.mjs) compares full snapshot restore with and without the parent index, unchanged server polls, and refining a selective Chinese query. It checks results for equality and reports median timings for each operation. These ratios apply only to the measured steps.
+- Use `python tests/browser_edit_benchmark.py 10000 12` after building with Python Playwright and Chromium installed. The [editing benchmark](tests/browser_edit_benchmark.py) generates notes on a temporary server, pauses background sync and repeats eight-character edits followed by blur. It reports median input handler time, time from the last input to local commit and status refresh, and SQLite bytes submitted to IndexedDB. The sampled page heap growth excludes Worker and browser memory. The mobile profile uses a narrow touch viewport and 2× CPU throttling.
 - After building, run `python tests/browser_scroll.py --runs 4 --slowdown 2` with Python Playwright and Chromium installed. The [mobile scroll benchmark](tests/browser_scroll.py) uses 2,400 temporary notes and three sync requests per run. Use `--desktop --slowdown 1` for the desktop layout and `--no-sync` for a scroll-only control on the same machine. Compare the 99th percentile, worst interval, intervals above 100 ms and total main-thread long-task duration across repeated runs.
 - `npm run server` runs only the backend API.
 - `npm run mcp` starts the MCP server.

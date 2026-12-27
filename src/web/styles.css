@@ -2138,6 +2138,7 @@ body.isSelectingNodes .nodeTitlePreview {
 }
 
 .nodeTitle {
+  field-sizing: content;
   box-sizing: border-box;
   height: auto;
   min-height: 30px;
