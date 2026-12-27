@@ -41,7 +41,9 @@ def measure(browser, base, mobile, repeats):
                   if (fiber.child && fiber.child !== fiber.alternate?.child) stack.push(fiber.child)
                   if (fiber.sibling) stack.push(fiber.sibling)
                   const props = fiber.memoizedProps
-                  if (fiber.flags & 1 && props?.node && 'selectionPosition' in props) {
+                  if (!(fiber.flags & 1) || !props?.node) continue
+                  if ('menuOpen' in props && props.node.id === sample.target) sample.controls++
+                  if ('selectionPosition' in props) {
                     if (props.node.id === sample.target) sample.edited++
                     // Changes in wrapping can mount new rows at a viewport edge.
                     else if (!fiber.alternate) sample.mounted++
@@ -114,7 +116,7 @@ def measure(browser, base, mobile, repeats):
             if os.getenv("OO_COUNT_RENDERS"):
                 page.wait_for_timeout(100)
                 title.evaluate("""el => Object.assign(sample, {
-                  target: el.closest('.nodeRow').dataset.nodeId, edited: 0, unrelated: 0, mounted: 0
+                  target: el.closest('.nodeRow').dataset.nodeId, edited: 0, unrelated: 0, mounted: 0, controls: 0
                 })""")
             for char in '连续输入数学笔记':
                 page.keyboard.insert_text(char)
@@ -127,12 +129,14 @@ def measure(browser, base, mobile, repeats):
             assert sample['value'] == title.input_value() and len(sample['inputs']) == 8
             if os.getenv("OO_COUNT_RENDERS"):
                 assert sample['edited'] >= 8 and sample['unrelated'] == 0, sample
+                # Controls receive the new committed node once, not on each key.
+                assert sample['controls'] == 1, sample
             samples.append(sample)
             page.evaluate("navigator.locks.request('openoutliner-data', () => {})")
             page.wait_for_timeout(80)
         metrics = {key: round(statistics.median(s[key] for s in samples), 2)
                    for key in ['sqliteBytes', 'savedMs', 'blurToSaveMs', 'statusMs', 'mutationMs',
-                               'beforeWorkerMs', 'edited', 'unrelated', 'mounted'] if key in samples[0]}
+                               'beforeWorkerMs', 'edited', 'unrelated', 'mounted', 'controls'] if key in samples[0]}
         # Sampled main isolate only. Excludes Worker/WASM, GPU and browser memory.
         print(json.dumps(dict(mobile=mobile, repeats=repeats, **metrics,
                               opfsCommits=sum(s.get('engine') == 'opfs' for s in samples),

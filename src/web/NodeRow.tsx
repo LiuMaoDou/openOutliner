@@ -178,18 +178,21 @@ export const NodeRow = memo(function NodeRow({
   isTranslating: boolean;
   bindActions: (node: FlatNodeData) => RowEvents;
 }) {
+  const actions = useMemo(() => bindActions(node), [bindActions, node]);
   const {
     registerInput, onMouseSelect, onFocusSelect, onContextSelect, onBlurFocus, onCompositionChange,
-    onSelectionStart, onTitleRangeSelect, onPatchLocal, onCacheTitle, onCommit, onToggle, onCreateAfter,
+    onSelectionStart, onTitleRangeSelect, onPatchLocal, onCacheTitle, onCreateAfter,
     onCreateBefore, onIndent, onOutdent, onFocusPrevious, onFocusNext, onMoveStart, onOpenKnowledge,
-    onToggleKnowledge, onTagClick, onTagRemove, onTagAdd, onTagError, onConvertToWorkspace,
+    onToggleKnowledge, onTagAdd, onTagError, onConvertToWorkspace,
     onSplitLines, onSetDivider, onTranslate, onCopy, onComplete, onDelete
-  } = useMemo(() => bindActions(node), [bindActions, node]);
+  } = actions;
   const titleInputRef = useRef<HTMLTextAreaElement | null>(null);
+  const attachTitle = useCallback((element: HTMLTextAreaElement | null) => {
+    titleInputRef.current = element;
+    registerInput(element);
+  }, [registerInput]);
   const inlineTagSelectionRef = useRef<{ value: string; start: number } | null>(null);
   const titleMeasureRef = useRef<HTMLDivElement | null>(null);
-  const dateInputRef = useRef<HTMLInputElement | null>(null);
-  const [datePickerMounted, setDatePickerMounted] = useState(false);
   const markdownMenuRef = useRef<HTMLDivElement | null>(null);
   const nodeContextMenuRef = useRef<HTMLDivElement | null>(null);
   const onCompositionChangeRef = useRef(onCompositionChange);
@@ -197,7 +200,8 @@ export const NodeRow = memo(function NodeRow({
   const [storedTitle, setStoredTitle] = useState(() => readNodeDraft(node.id, "title") ?? node.title);
   const { text: localTitle, hasDivider } = splitOutlineTitle(storedTitle);
   const { text: previewTitle } = splitOutlineTitle(node.title);
-  const hasOutlineContent = Boolean(node.body.trim() || node.knowledge || node.childIds.length);
+  const hasComments = useMemo(() => Boolean(node.body.trim()), [node.body]);
+  const hasOutlineContent = Boolean(hasComments || node.knowledge || node.childIds.length);
   const showDivider = hasDivider && !previewTitle.trim() && !hasOutlineContent;
   const dividerAction = selectionActions ? selectionActions.dividerAction : hasDivider ? "remove"
     : !node.knowledge && canAddOutlineDivider(storedTitle, node.body, !!node.childIds.length) ? "add" : null;
@@ -398,7 +402,7 @@ export const NodeRow = memo(function NodeRow({
     return true;
   };
 
-  const openNodeContextMenu = (clientX: number, clientY: number) => {
+  const openNodeContextMenu = useCallback((clientX: number, clientY: number) => {
     const menuWidth = 220;
     const menuHeight = 280;
     setMarkdownMenu(null);
@@ -406,7 +410,7 @@ export const NodeRow = memo(function NodeRow({
       x: Math.max(12, Math.min(clientX, window.innerWidth - menuWidth - 12)),
       y: Math.max(12, Math.min(clientY, window.innerHeight - menuHeight - 12))
     });
-  };
+  }, []);
 
   const rowClassName = [
     "nodeRow",
@@ -421,30 +425,12 @@ export const NodeRow = memo(function NodeRow({
   ]
     .filter(Boolean)
     .join(" ");
-  const childCountLabel = getChildCountLabel(node.childIds.length);
   const openKnowledge = () => {
     flushTitle(localTitle)
     titleInputRef.current?.blur()
     setNodeContextMenu(null)
     onOpenKnowledge(formatOutlineTitle(localTitle, hasDivider))
   }
-  const hasComments = node.body.trim().length > 0;
-  const openDatePicker = () => {
-    // Native date controls build a shadow tree. Create one only on demand,
-    // still inside the user gesture required by showPicker().
-    if (!dateInputRef.current) flushSync(() => setDatePickerMounted(true));
-    const input = dateInputRef.current;
-    if (!input) return;
-    try {
-      input.showPicker();
-    } catch {
-      input.focus();
-    }
-  };
-  const commitDueDate = (dueDate: string | null) => {
-    onPatchLocal({ dueDate });
-    onCommit({ dueDate });
-  };
   useLayoutEffect(() => {
     const input = titleInputRef.current;
     // Size once after React commits typing or composition, before the next paint.
@@ -633,10 +619,7 @@ export const NodeRow = memo(function NodeRow({
       </button>
       <div className="nodeTitleCell">
         <textarea
-          ref={element => {
-            titleInputRef.current = element;
-            registerInput(element);
-          }}
+          ref={attachTitle}
           className="nodeTitle"
           onDragStart={event => {
             // A title gesture selects characters or rows. Native dragging of an
@@ -820,114 +803,8 @@ export const NodeRow = memo(function NodeRow({
         </div>
         {inlineTags.menu}
       </div>
-      {childCountLabel ? (
-        <span className="nodeChildCount">{childCountLabel}</span>
-      ) : (
-        <span className="nodeChildCount nodeChildCountPlaceholder" aria-hidden="true">0</span>
-      )}
-      <div className="nodeDateControl">
-        {datePickerMounted && <input
-          ref={dateInputRef}
-          className="nodeDatePicker"
-          type="date"
-          value={node.dueDate ?? ""}
-          aria-label={`Date for ${previewTitle || "Untitled"}`}
-          onChange={event => commitDueDate(event.target.value || null)}
-        />}
-        {node.dueDate ? (
-          <>
-            <button
-              className="nodeDateChip"
-              type="button"
-              title="Change date"
-              onClick={event => {
-                event.stopPropagation();
-                openDatePicker();
-              }}
-            >
-              {formatNodeDate(node.dueDate)}
-            </button>
-            <button
-              className="nodeDateClearButton"
-              type="button"
-              title="Remove date"
-              aria-label="Remove date"
-              onClick={event => {
-                event.stopPropagation();
-                commitDueDate(null);
-              }}
-            >
-              <CalendarX2 size={14} />
-            </button>
-          </>
-        ) : (
-          <button
-            className="nodeDateAddButton"
-            type="button"
-            title="Add date"
-            aria-label="Add date"
-            onClick={event => {
-              event.stopPropagation();
-              openDatePicker();
-            }}
-          >
-            <CalendarPlus size={17} />
-          </button>
-        )}
-      </div>
-      <div className="nodeTags">
-        {(node.tags || []).map(tag => (
-          <span className="nodeTagChip" key={tag.id}>
-            <button type="button" onClick={() => onTagClick(tag)}>{tag.name}</button>
-            <button
-              className="nodeTagRemove"
-              type="button"
-              aria-label={`移除当前节点的标签 ${tag.name}`}
-              title="解除当前节点关联，保留标签"
-              disabled={tag.id.startsWith("temp-")}
-              onClick={event => {
-                event.stopPropagation();
-                onTagRemove(tag);
-              }}
-            >
-              <X size={12} />
-            </button>
-          </span>
-        ))}
-      </div>
-      <button
-        className="iconButton disclosureButton"
-        type="button"
-        title={node.collapsed ? "Expand" : "Collapse"}
-        disabled={node.childIds.length === 0}
-        onClick={() => onToggle({ collapsed: !node.collapsed })}
-      >
-        {node.childIds.length > 0 ? (
-          <span className={node.collapsed ? "disclosureTriangle right" : "disclosureTriangle down"} />
-        ) : null}
-      </button>
-      <button
-        className="iconButton nodeMenuButton"
-        type="button"
-        title="More outline actions"
-        aria-label={`More actions for ${previewTitle || "Untitled"}`}
-        aria-haspopup="menu"
-        aria-expanded={Boolean(nodeContextMenu)}
-        disabled={node.id.startsWith("temp-")}
-        onPointerDown={event => event.stopPropagation()}
-        onClick={event => {
-          event.preventDefault();
-          event.stopPropagation();
-          onContextSelect();
-          const bounds = event.currentTarget.getBoundingClientRect();
-          openNodeContextMenu(bounds.left, bounds.bottom + 4);
-        }}
-      >
-        <Ellipsis size={16} />
-      </button>
-      <button className="iconButton danger" type="button" title="Delete" onClick={() => onDelete()}>
-        <Trash2 size={15} />
-      </button>
+      <RowControls node={node} actions={actions} previewTitle={previewTitle}
+        menuOpen={Boolean(nodeContextMenu)} openNodeContextMenu={openNodeContextMenu} />
       {node.knowledge && !knowledgeCollapsed && (
         <div className="knowledgeAnswer" tabIndex={0} role="region" aria-label="知识内容"
           title="双击编辑内容，或聚焦后按 Enter / F2"
@@ -1129,5 +1006,148 @@ export const NodeRow = memo(function NodeRow({
         document.body
       )}
     </div>
+  );
+});
+
+// Local typing changes only the editor. Date inputs, tags, and buttons
+// depend on committed row data and the menu state, not the draft text.
+const RowControls = memo(function RowControls({ node, actions, previewTitle, menuOpen, openNodeContextMenu }: {
+  node: FlatNodeData;
+  actions: RowEvents;
+  previewTitle: string;
+  menuOpen: boolean;
+  openNodeContextMenu: (clientX: number, clientY: number) => void;
+}) {
+  const { onPatchLocal, onCommit, onTagClick, onTagRemove, onToggle, onContextSelect, onDelete } = actions;
+  const dateInputRef = useRef<HTMLInputElement | null>(null);
+  const [datePickerMounted, setDatePickerMounted] = useState(false);
+  const childCountLabel = getChildCountLabel(node.childIds.length);
+  const openDatePicker = () => {
+    // Native date controls build a shadow tree. Create one only on demand,
+    // still inside the user gesture required by showPicker().
+    if (!dateInputRef.current) flushSync(() => setDatePickerMounted(true));
+    const input = dateInputRef.current;
+    if (!input) return;
+    try {
+      input.showPicker();
+    } catch {
+      input.focus();
+    }
+  };
+  const commitDueDate = (dueDate: string | null) => {
+    onPatchLocal({ dueDate });
+    onCommit({ dueDate });
+  };
+  return (
+    <>
+      {childCountLabel ? (
+        <span className="nodeChildCount">{childCountLabel}</span>
+      ) : (
+        <span className="nodeChildCount nodeChildCountPlaceholder" aria-hidden="true">0</span>
+      )}
+      <div className="nodeDateControl">
+        {datePickerMounted && <input
+          ref={dateInputRef}
+          className="nodeDatePicker"
+          type="date"
+          value={node.dueDate ?? ""}
+          aria-label={`Date for ${previewTitle || "Untitled"}`}
+          onChange={event => commitDueDate(event.target.value || null)}
+        />}
+        {node.dueDate ? (
+          <>
+            <button
+              className="nodeDateChip"
+              type="button"
+              title="Change date"
+              onClick={event => {
+                event.stopPropagation();
+                openDatePicker();
+              }}
+            >
+              {formatNodeDate(node.dueDate)}
+            </button>
+            <button
+              className="nodeDateClearButton"
+              type="button"
+              title="Remove date"
+              aria-label="Remove date"
+              onClick={event => {
+                event.stopPropagation();
+                commitDueDate(null);
+              }}
+            >
+              <CalendarX2 size={14} />
+            </button>
+          </>
+        ) : (
+          <button
+            className="nodeDateAddButton"
+            type="button"
+            title="Add date"
+            aria-label="Add date"
+            onClick={event => {
+              event.stopPropagation();
+              openDatePicker();
+            }}
+          >
+            <CalendarPlus size={17} />
+          </button>
+        )}
+      </div>
+      <div className="nodeTags">
+        {(node.tags || []).map(tag => (
+          <span className="nodeTagChip" key={tag.id}>
+            <button type="button" onClick={() => onTagClick(tag)}>{tag.name}</button>
+            <button
+              className="nodeTagRemove"
+              type="button"
+              aria-label={`移除当前节点的标签 ${tag.name}`}
+              title="解除当前节点关联，保留标签"
+              disabled={tag.id.startsWith("temp-")}
+              onClick={event => {
+                event.stopPropagation();
+                onTagRemove(tag);
+              }}
+            >
+              <X size={12} />
+            </button>
+          </span>
+        ))}
+      </div>
+      <button
+        className="iconButton disclosureButton"
+        type="button"
+        title={node.collapsed ? "Expand" : "Collapse"}
+        disabled={node.childIds.length === 0}
+        onClick={() => onToggle({ collapsed: !node.collapsed })}
+      >
+        {node.childIds.length > 0 ? (
+          <span className={node.collapsed ? "disclosureTriangle right" : "disclosureTriangle down"} />
+        ) : null}
+      </button>
+      <button
+        className="iconButton nodeMenuButton"
+        type="button"
+        title="More outline actions"
+        aria-label={`More actions for ${previewTitle || "Untitled"}`}
+        aria-haspopup="menu"
+        aria-expanded={menuOpen}
+        disabled={node.id.startsWith("temp-")}
+        onPointerDown={event => event.stopPropagation()}
+        onClick={event => {
+          event.preventDefault();
+          event.stopPropagation();
+          onContextSelect();
+          const bounds = event.currentTarget.getBoundingClientRect();
+          openNodeContextMenu(bounds.left, bounds.bottom + 4);
+        }}
+      >
+        <Ellipsis size={16} />
+      </button>
+      <button className="iconButton danger" type="button" title="Delete" onClick={() => onDelete()}>
+        <Trash2 size={15} />
+      </button>
+    </>
   );
 });
