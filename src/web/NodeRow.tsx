@@ -5,7 +5,7 @@ import ReactMarkdown from "react-markdown";
 import { createPortal } from "react-dom";
 import rehypeSanitize from "rehype-sanitize";
 import remarkGfm from "remark-gfm";
-import { useCallback, useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type MouseEvent, type PointerEvent } from "react";
+import { memo, useCallback, useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type MouseEvent, type PointerEvent } from "react";
 import type { Tag } from "./api";
 import type { FlatNodeData } from "./flatTree";
 import { clearTitleNativeSelection } from "./selectionOwnership";
@@ -32,6 +32,44 @@ interface NodeContextMenuState {
   x: number;
   y: number;
 }
+
+const TitleContent = memo(function TitleContent({ previewTitle }: { previewTitle: string }) {
+  // Leave punctuation that could start Markdown, GFM links or entities to the parser.
+  const literal = /^[a-zA-Z0-9 ,!?\u0080-\uffff]+$/.test(previewTitle) && previewTitle.trim() === previewTitle
+    || isMarkdownThematicBreak(previewTitle);
+  return literal ? (
+    <span><span className="nodeTitleInlineText">{previewTitle}</span></span>
+  ) : (
+    <ReactMarkdown
+      allowedElements={["p", "strong", "em", "del", "code", "a", "br", "mark", "span"]}
+      rehypePlugins={[rehypeTitleFormatting, [rehypeSanitize, markdownSanitizeSchema]]}
+      remarkPlugins={[remarkGfm, remarkLiteralHtml]}
+      unwrapDisallowed
+      components={{
+        a: ({ children, href }) => {
+          const normalizedHref = href ? normalizeLinkHref(href) : undefined
+          return (
+            <a
+              className="nodeTitleLink"
+              href={normalizedHref}
+              onPointerDown={event => event.stopPropagation()}
+              onClick={event => {
+                event.preventDefault()
+                event.stopPropagation()
+                if (normalizedHref) window.open(normalizedHref, "_blank", "noopener,noreferrer")
+              }}
+            >
+              {children}
+            </a>
+          )
+        },
+        p: ({ children }) => <span><span className="nodeTitleInlineText">{children}</span></span>
+      }}
+    >
+      {previewTitle}
+    </ReactMarkdown>
+  );
+});
 
 export function NodeRow({
   node,
@@ -367,7 +405,6 @@ export function NodeRow({
     onOpenKnowledge(formatOutlineTitle(localTitle, hasDivider))
   }
   const hasComments = node.body.trim().length > 0;
-  const renderTitleLiterally = isMarkdownThematicBreak(previewTitle);
   const openDatePicker = () => {
     const input = dateInputRef.current;
     if (!input) return;
@@ -383,8 +420,8 @@ export function NodeRow({
   };
   useEffect(() => {
     const input = titleInputRef.current;
-    if (!input) return;
-    resizeTitleInput(input);
+    // Offscreen editors do not determine row height. Avoid a forced layout on each mount.
+    if (input && document.activeElement === input) resizeTitleInput(input);
   }, [localTitle]);
 
   const beginTitlePointerSelection = (
@@ -583,6 +620,7 @@ export function NodeRow({
           placeholder="Untitled"
           rows={1}
           onFocus={event => {
+            resizeTitleInput(event.currentTarget);
             inlineTags.refresh(event.currentTarget);
             if (!node.id.startsWith("temp-")) beginNodeEdit(node.id, "title", node.title);
             onFocusSelect();
@@ -743,38 +781,7 @@ export function NodeRow({
           }}
         >
           {previewTitle.trim() ? (
-            renderTitleLiterally ? (
-              <span><span className="nodeTitleInlineText">{previewTitle}</span></span>
-            ) : (
-              <ReactMarkdown
-                allowedElements={["p", "strong", "em", "del", "code", "a", "br", "mark", "span"]}
-                rehypePlugins={[rehypeTitleFormatting, [rehypeSanitize, markdownSanitizeSchema]]}
-                remarkPlugins={[remarkGfm, remarkLiteralHtml]}
-                unwrapDisallowed
-                components={{
-                  a: ({ children, href }) => {
-                    const normalizedHref = href ? normalizeLinkHref(href) : undefined
-                    return (
-                      <a
-                        className="nodeTitleLink"
-                        href={normalizedHref}
-                        onPointerDown={event => event.stopPropagation()}
-                        onClick={event => {
-                          event.preventDefault()
-                          event.stopPropagation()
-                          if (normalizedHref) window.open(normalizedHref, "_blank", "noopener,noreferrer")
-                        }}
-                      >
-                        {children}
-                      </a>
-                    )
-                  },
-                  p: ({ children }) => <span><span className="nodeTitleInlineText">{children}</span></span>
-                }}
-              >
-                {previewTitle}
-              </ReactMarkdown>
-            )
+            <TitleContent previewTitle={previewTitle} />
           ) : showDivider ? (
             <hr className="nodeDivider" aria-label="Dividing line" />
           ) : (

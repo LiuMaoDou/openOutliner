@@ -26,8 +26,10 @@ def switch(page, workspace, first):
 def mobile_touch_check(browser, base):
     workspace = request(base, '/api/workspaces')[0]
     for index in range(24):
-        request(base, '/api/nodes', {'parentId': workspace['rootNodeId'], 'title': f'Mobile row {index}'})
         request(base, '/api/workspaces', {'name': f'Mobile workspace {index}'})
+    for index in range(80):
+        title = f'Mobile row {index}' if index % 3 else f'**Row {index}** ' + '多行标题 ' * 6
+        request(base, '/api/nodes', {'parentId': workspace['rootNodeId'], 'title': title})
     with browser.new_context(viewport={'width': 390, 'height': 800}, is_mobile=True,
                              has_touch=True, service_workers='block') as context:
         page = context.new_page()
@@ -67,6 +69,18 @@ def mobile_touch_check(browser, base):
             page.wait_for_function("document.querySelector('.contentGrid').scrollTop > 0")
             expect(page.locator('.nodeTitle:focus')).to_have_count(0)
             page.locator('.contentGrid').evaluate('el => el.scrollTop = 0')
+        # Scroll through mixed-height titles and back. Newly mounted editors
+        # should only be sized on focus, never as a side effect of scrolling.
+        surface = page.locator('.contentGrid')
+        first = page.locator('.virtualOutlineRow[data-index="0"]')
+        surface.evaluate('el => el.scrollTop = el.scrollHeight')
+        expect(first).to_have_count(0)
+        last_title = page.locator('.nodeTitlePreview strong').filter(has_text='Row 78')
+        expect(last_title).to_have_count(1)
+        expect(page.locator('.nodeTitle[style*="height"]')).to_have_count(0)
+        surface.evaluate('el => el.scrollTop = 0')
+        expect(first).to_be_in_viewport()
+        expect(last_title).to_have_count(0)
         page.locator('.nodeTitlePreview').nth(4).tap()
         expect(page.locator('.nodeTitle').nth(4)).to_be_focused()
         page.locator('.mobileSidebarToggle').tap()

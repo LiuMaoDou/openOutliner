@@ -4,7 +4,7 @@ import { Check, CircleHelp, CircleCheck, Calendar as CalendarIcon, CalendarDays,
   ChevronDown, ChevronLeft, ChevronRight, FolderTree, Inbox, Infinity as InfinityIcon, Languages,
   EyeOff, Monitor, Moon, PanelLeft, PanelRight, Plus, Search, Sun, Tags as TagsIcon, Trash2, Undo2, X } from "lucide-react";
 import { WorkspaceTreeIcon } from "./workspaceIcons";
-import { useVirtualizer } from "@tanstack/react-virtual";
+import { VirtualOutlineList, type OutlineListHandle } from "./VirtualOutlineList";
 import React, {
   useCallback,
   useEffect,
@@ -308,7 +308,7 @@ export function App() {
   const contentGridRef = useRef<HTMLElement | null>(null);
   const panelResizeCleanupRef = useRef<(() => void) | null>(null);
   const flatStateRef = useRef<FlatTreeState | null>(null);
-  const selectedIndexRef = useRef(-1);
+  const outlineListRef = useRef<OutlineListHandle>(null);
   const cancelledTempIdsRef = useRef(new Set<string>());
   const localNodeTitlesRef = useRef(new Map<string, string>());
   const reconcilingNodeIdsRef = useRef(new Set<string>());
@@ -815,11 +815,11 @@ export function App() {
     const selected = selectedNodeIdsRef.current;
     return selected.has(clickedId) && selected.size > 1 ? filteredNodes.filter(id => selected.has(id)) : [clickedId];
   };
-  const filteredTagResults = isSearching
+  const filteredTagResults = useMemo(() => isSearching
     ? tagResults.filter(result =>
         `${result.node.title}\n${result.node.body}\n${result.workspace.name}`.toLowerCase().includes(search.toLowerCase())
       )
-    : tagResults;
+    : tagResults, [isSearching, search, tagResults]);
   const systemTagRows = useMemo(
     () => buildSystemTagRows(systemTagGroups, collapsedSystemTags, search),
     [collapsedSystemTags, search, systemTagGroups]
@@ -848,29 +848,14 @@ export function App() {
       ? filteredTagResults.findIndex(result => result.node.id === selectedId)
       : filteredNodes.findIndex(id => id === selectedId)
     : -1;
-  selectedIndexRef.current = selectedIndex;
   const getOutlineScrollElement = () => compactLayout ? contentGridRef.current : outlineSurfaceRef.current;
-  const rowVirtualizer = useVirtualizer({
-    count: visibleItemCount,
-    getScrollElement: getOutlineScrollElement,
-    scrollMargin: listScrollMargin,
-    gap: isRecycleBinWorkspace ? 12 : 0,
-    getItemKey: index =>
-      isRecycleBinWorkspace
-        ? filteredRecycleBinEntries[index]?.node.id ?? `recycle-bin-${index}`
-        : isSystemTagsWorkspace
-        ? systemTagRowKey(systemTagRows[index], index)
-        : isTagFiltering
-        ? filteredTagResults[index]?.node.id ?? `tag-result-${index}`
-        : filteredNodes[index] ?? index,
-    measureElement: element => Math.ceil(element.getBoundingClientRect().height),
-    estimateSize: index => isRecycleBinWorkspace
-      ? 92
-      : isSystemTagsWorkspace && systemTagRows[index]?.kind === "node" ? 46 : 38,
-    overscan: 16,
-    useAnimationFrameWithResizeObserver: true
-  });
-  const virtualItems = rowVirtualizer.getVirtualItems();
+  const getItemKey = useCallback((index: number) => {
+    if (isRecycleBinWorkspace) return filteredRecycleBinEntries[index]?.node.id ?? `recycle-bin-${index}`;
+    if (isSystemTagsWorkspace) return systemTagRowKey(systemTagRows[index], index);
+    if (isTagFiltering) return filteredTagResults[index]?.node.id ?? `tag-result-${index}`;
+    return filteredNodes[index] ?? index;
+  }, [isRecycleBinWorkspace, isSystemTagsWorkspace, isTagFiltering, filteredRecycleBinEntries,
+    systemTagRows, filteredTagResults, filteredNodes]);
 
   useLayoutEffect(() => {
     const surface = getOutlineScrollElement();
@@ -884,18 +869,6 @@ export function App() {
     if (header) observer.observe(header);
     return () => observer.disconnect();
   }, [compactLayout, workspaceId, visibleItemCount > 0]);
-
-  useEffect(() => {
-    rowVirtualizer.shouldAdjustScrollPositionOnItemSizeChange = (item, delta, instance) => {
-      if (item.index === selectedIndexRef.current) return false;
-      if (Math.abs(delta) < 1) return false;
-      return item.end <= (instance.scrollOffset ?? 0);
-    };
-
-    return () => {
-      rowVirtualizer.shouldAdjustScrollPositionOnItemSizeChange = undefined;
-    };
-  }, [rowVirtualizer]);
 
   const focusWhenReady = useCallback((nodeId: string, selection?: TitleSelection, attempts = 0) => {
     const input = inputRefs.current.get(nodeId);
@@ -927,9 +900,9 @@ export function App() {
     if (index < 0) return;
 
     pendingNodeRevealRef.current = null;
-    rowVirtualizer.scrollToIndex(index, { align: "center" });
+    outlineListRef.current?.centerItem(index);
     window.requestAnimationFrame(() => focusLocatedNodeWhenReady(pending.nodeId));
-  }, [filteredNodes, focusLocatedNodeWhenReady, rowVirtualizer, selectedId, workspaceId]);
+  }, [filteredNodes, focusLocatedNodeWhenReady, selectedId, workspaceId]);
 
   const runOutlineHistory = useCallback(async (
     direction: "undo" | "redo",
@@ -1893,7 +1866,7 @@ export function App() {
     flatStateRef.current = revealed.state;
     setSingleSelectedId(nodeId);
     window.setTimeout(() => {
-      if (revealed.index >= 0) rowVirtualizer.scrollToIndex(revealed.index, { align: "center" });
+      if (revealed.index >= 0) outlineListRef.current?.centerItem(revealed.index);
       window.setTimeout(() => focusTitleInput(inputRefs.current.get(nodeId)), 30);
     }, 0);
   };
@@ -2789,85 +2762,67 @@ export function App() {
             </div>
             <div className={selectedNodeIds.size > 1 ? "outlineList hasMultiSelection" : "outlineList"}>
               {visibleItemCount > 0 ? (
-                <div
-                  className="virtualOutlineList"
-                  ref={virtualListRef}
-                  style={{ height: `${rowVirtualizer.getTotalSize()}px` }}
+                <VirtualOutlineList
+                  ref={outlineListRef}
+                  listRef={virtualListRef}
+                  count={visibleItemCount}
+                  getScrollElement={getOutlineScrollElement}
+                  scrollMargin={listScrollMargin}
+                  gap={isRecycleBinWorkspace ? 12 : 0}
+                  getItemKey={getItemKey}
+                  selectedIndex={selectedIndex}
+                  estimateSize={index => isRecycleBinWorkspace ? 92
+                    : isSystemTagsWorkspace && systemTagRows[index]?.kind === "node" ? 46
+                    : compactLayout ? 42 : 38}
                 >
-                  {virtualItems.map(virtualItem => {
+                  {index => {
                     if (isRecycleBinWorkspace) {
-                      const entry = filteredRecycleBinEntries[virtualItem.index];
+                      const entry = filteredRecycleBinEntries[index];
                       if (!entry) return null;
                       return (
-                        <div
-                          className="virtualOutlineRow"
-                          data-index={virtualItem.index}
-                          key={entry.node.id}
-                          ref={rowVirtualizer.measureElement}
-                          style={{ transform: `translateY(${virtualItem.start - listScrollMargin}px)` }}
-                        >
-                          <RecycleBinRow
-                            entry={entry}
-                            restoring={restoringRecycleBinIds.has(entry.node.id)}
-                            disabled={emptyingRecycleBin}
-                            onRestore={() => restoreRecycleBinEntry(entry).catch(toError(setError))}
-                          />
-                        </div>
+                        <RecycleBinRow
+                          entry={entry}
+                          restoring={restoringRecycleBinIds.has(entry.node.id)}
+                          disabled={emptyingRecycleBin}
+                          onRestore={() => restoreRecycleBinEntry(entry).catch(toError(setError))}
+                        />
                       );
                     }
                     if (isSystemTagsWorkspace) {
-                      const row = systemTagRows[virtualItem.index];
+                      const row = systemTagRows[index];
                       if (!row) return null;
-                      return (
-                        <div
-                          className="virtualOutlineRow"
-                          data-index={virtualItem.index}
-                          key={systemTagRowKey(row, virtualItem.index)}
-                          ref={rowVirtualizer.measureElement}
-                          style={{ transform: `translateY(${virtualItem.start - listScrollMargin}px)` }}
-                        >
-                          {row.kind === "tag" ? (
-                            <SystemTagGroupRow
-                              group={row.group}
-                              onRename={name => renameSystemTag(row.group.name, name)}
-                              onDelete={() => deleteSystemTag(row.group.name)}
-                              collapsed={collapsedSystemTags.has(row.group.name)}
-                              onToggle={() => setCollapsedSystemTags(current =>
-                                nextCollapsedWorkspaceIds(current, row.group.name)
-                              )}
-                            />
-                          ) : (
-                            <SystemTaggedNodeRow
-                              color={row.color}
-                              result={row.result}
-                              onOpen={() => openTagResult(row.result).catch(toError(setError))}
-                            />
+                      return row.kind === "tag" ? (
+                        <SystemTagGroupRow
+                          group={row.group}
+                          onRename={name => renameSystemTag(row.group.name, name)}
+                          onDelete={() => deleteSystemTag(row.group.name)}
+                          collapsed={collapsedSystemTags.has(row.group.name)}
+                          onToggle={() => setCollapsedSystemTags(current =>
+                            nextCollapsedWorkspaceIds(current, row.group.name)
                           )}
-                        </div>
+                        />
+                      ) : (
+                        <SystemTaggedNodeRow
+                          color={row.color}
+                          result={row.result}
+                          onOpen={() => openTagResult(row.result).catch(toError(setError))}
+                        />
                       );
                     }
                     if (isTagFiltering) {
-                      const result = filteredTagResults[virtualItem.index];
+                      const result = filteredTagResults[index];
                       if (!result) return null;
                       return (
-                        <div
-                          className="virtualOutlineRow"
-                          data-index={virtualItem.index}
-                          key={result.node.id}
-                          ref={rowVirtualizer.measureElement}
-                          style={{ transform: `translateY(${virtualItem.start - listScrollMargin}px)` }}
-                        >
-                          <TagResultRow
-                            result={result}
-                            selected={selectedId === result.node.id}
-                            onOpen={() => openTagResult(result).catch(toError(setError))}
-                            onTagClick={tag => loadTagResults(tag.name).catch(toError(setError))}
-                          />
-                        </div>
+                        <TagResultRow
+                          result={result}
+                          selected={selectedId === result.node.id}
+                          onOpen={() => openTagResult(result).catch(toError(setError))}
+                          onTagClick={tag => loadTagResults(tag.name).catch(toError(setError))}
+                        />
                       );
                     }
 
-                    const nodeId = filteredNodes[virtualItem.index];
+                    const nodeId = filteredNodes[index];
                     if (!nodeId) return null;
                     const node = flatState ? getNode(flatState, nodeId) : undefined;
                     if (!node) return null;
@@ -2875,120 +2830,112 @@ export function App() {
                     const selectionPosition = getNodeSelectionPosition(
                       filteredNodes,
                       selectedNodeIds,
-                      virtualItem.index
+                      index
                     );
                     return (
-                      <div
-                        className="virtualOutlineRow"
-                        data-index={virtualItem.index}
-                        key={node.id}
-                        ref={rowVirtualizer.measureElement}
-                        style={{ transform: `translateY(${virtualItem.start - listScrollMargin}px)` }}
-                      >
-                        <NodeRow
-                          node={node}
-                          depth={depth}
-                          selected={selectedNodeIds.has(node.id)}
-                          selectionPosition={selectionPosition}
-                          active={selectedId === node.id}
-                          canDrag={!isTagFiltering && !isMovingToWorkspace}
-                          dragging={draggingNodeIds.has(node.id)}
-                          dropPlacement={dragState?.overId === node.id ? dragState.placement ?? null : null}
-                          registerInput={element => {
-                            if (element) inputRefs.current.set(node.id, element);
-                            else inputRefs.current.delete(node.id);
-                          }}
-                          onMouseSelect={event => selectNodeWithMouse(node.id, event)}
-                          onFocusSelect={() => {
-                            editingNodeIdRef.current = node.id;
-                            setSingleSelectedId(node.id);
-                          }}
-                          onContextSelect={() => {
-                            if (!selectedNodeIdsRef.current.has(node.id)) setSingleSelectedId(node.id);
-                          }}
-                          onBlurFocus={() => {
-                            if (editingNodeIdRef.current === node.id) editingNodeIdRef.current = "";
-                          }}
-                          onCompositionChange={isComposing => {
-                            if (isComposing) nodeCompositionTracker.start(node.id);
-                            else nodeCompositionTracker.finish(node.id);
-                          }}
-                          onSelectionStart={event => startNodeSelection(node, event)}
-                          onTitleRangeSelect={targetId => {
-                            if (!filteredNodes.includes(targetId)) return;
-                            setNodeSelection(getNodeSelectionRange(filteredNodes, node.id, targetId), targetId, node.id);
-                          }}
-                          onPatchLocal={patch => {
-                            const current = flatStateRef.current;
-                            if (!current) return;
-                            const next = updateNode(current, node.id, patch);
+                      <NodeRow
+                        node={node}
+                        depth={depth}
+                        selected={selectedNodeIds.has(node.id)}
+                        selectionPosition={selectionPosition}
+                        active={selectedId === node.id}
+                        canDrag={!isTagFiltering && !isMovingToWorkspace}
+                        dragging={draggingNodeIds.has(node.id)}
+                        dropPlacement={dragState?.overId === node.id ? dragState.placement ?? null : null}
+                        registerInput={element => {
+                          if (element) inputRefs.current.set(node.id, element);
+                          else inputRefs.current.delete(node.id);
+                        }}
+                        onMouseSelect={event => selectNodeWithMouse(node.id, event)}
+                        onFocusSelect={() => {
+                          editingNodeIdRef.current = node.id;
+                          setSingleSelectedId(node.id);
+                        }}
+                        onContextSelect={() => {
+                          if (!selectedNodeIdsRef.current.has(node.id)) setSingleSelectedId(node.id);
+                        }}
+                        onBlurFocus={() => {
+                          if (editingNodeIdRef.current === node.id) editingNodeIdRef.current = "";
+                        }}
+                        onCompositionChange={isComposing => {
+                          if (isComposing) nodeCompositionTracker.start(node.id);
+                          else nodeCompositionTracker.finish(node.id);
+                        }}
+                        onSelectionStart={event => startNodeSelection(node, event)}
+                        onTitleRangeSelect={targetId => {
+                          if (!filteredNodes.includes(targetId)) return;
+                          setNodeSelection(getNodeSelectionRange(filteredNodes, node.id, targetId), targetId, node.id);
+                        }}
+                        onPatchLocal={patch => {
+                          const current = flatStateRef.current;
+                          if (!current) return;
+                          const next = updateNode(current, node.id, patch);
+                          flatStateRef.current = next;
+                          setFlatState(next);
+                        }}
+                        onCacheTitle={title => {
+                          if (node.id.startsWith("temp-") || reconcilingNodeIdsRef.current.has(node.id)) {
+                            localNodeTitlesRef.current.set(node.id, title);
+                            stageCreation(node.id, { title });
+                          }
+                        }}
+                        onCommit={patch => patchNode(node.id, patch).catch(toError(setError))}
+                        onToggle={patch => {
+                          setFlatState(s => {
+                            if (!s) return s;
+                            const next = updateNode(s, node.id, patch);
+                            setVisibleIds(computeVisibleIds(next));
                             flatStateRef.current = next;
-                            setFlatState(next);
-                          }}
-                          onCacheTitle={title => {
-                            if (node.id.startsWith("temp-") || reconcilingNodeIdsRef.current.has(node.id)) {
-                              localNodeTitlesRef.current.set(node.id, title);
-                              stageCreation(node.id, { title });
-                            }
-                          }}
-                          onCommit={patch => patchNode(node.id, patch).catch(toError(setError))}
-                          onToggle={patch => {
-                            setFlatState(s => {
-                              if (!s) return s;
-                              const next = updateNode(s, node.id, patch);
-                              setVisibleIds(computeVisibleIds(next));
-                              flatStateRef.current = next;
-                              return next;
-                            });
-                            patchNode(node.id, patch).catch(toError(setError));
-                          }}
-                          onCreateAfter={(title, currentTitle) =>
-                            createSibling(node.id, "after", title, currentTitle).catch(toError(setError))
-                          }
-                          onCreateBefore={currentTitle =>
-                            createSibling(node.id, "before", "", currentTitle).catch(toError(setError))
-                          }
-                          onIndent={() => indent(node).catch(toError(setError))}
-                          onOutdent={() => outdent(node).catch(toError(setError))}
-                          onFocusPrevious={() => focusRelative(node, -1)}
-                          onFocusNext={() => focusRelative(node, 1)}
-                          onMoveStart={(event, onTap) => startNodeDrag(node, event, onTap)}
-                          knowledgeCollapsed={collapsedKnowledge.has(node.id)}
-                          onToggleKnowledge={() => setCollapsedKnowledge(current => {
-                            const next = new Set(current)
-                            if (next.has(node.id)) next.delete(node.id)
-                            else next.add(node.id)
-                            return next
-                          })}
-                          onOpenKnowledge={title => setKnowledgeEditor({ id: node.id, title, answer: node.knowledge })}
-                          onTagClick={tag => loadTagResults(tag.name).catch(toError(setError))}
-                          onTagRemove={tag => unlinkNodeTag(node.id, tag).catch(toError(setError))}
-                          tagCatalog={tags}
-                          onTagAdd={name => addTag(node.id, name)}
-                          onTagError={toError(setError)}
-                          onConvertToWorkspace={title => setConvertWorkspaceCandidate({ id: node.id, title })}
-                          onSplitLines={() => runOutlineSelectionAction(node.id, "/api/nodes/split-lines")}
-                          onSetDivider={enabled => runOutlineSelectionAction(node.id, "/api/nodes/dividers", { enabled })}
-                          onTranslate={title => translateSelectedOutlines(node.id, title)}
-                          selectionActions={selectedNodeIds.has(node.id) ? selectionActions : undefined}
-                          isTranslating={Boolean(translationProgress)}
-                          onCopy={async () => {
-                            const state = flatStateRef.current;
-                            if (!state) return;
-                            const titles = getSelectedOutlineIds(node.id).flatMap(id => {
-                              const outline = state.nodes[id];
-                              return outline ? [readNodeDraft(id, "title") ?? outline.title] : [];
-                            });
-                            await navigator.clipboard.writeText(titles.join("\n"));
-                            showCopyNotice();
-                          }}
-                          onComplete={() => deleteNodeOptimistically(node, "complete").catch(toError(setError))}
-                          onDelete={() => deleteNodeOptimistically(node).catch(toError(setError))}
-                        />
-                      </div>
+                            return next;
+                          });
+                          patchNode(node.id, patch).catch(toError(setError));
+                        }}
+                        onCreateAfter={(title, currentTitle) =>
+                          createSibling(node.id, "after", title, currentTitle).catch(toError(setError))
+                        }
+                        onCreateBefore={currentTitle =>
+                          createSibling(node.id, "before", "", currentTitle).catch(toError(setError))
+                        }
+                        onIndent={() => indent(node).catch(toError(setError))}
+                        onOutdent={() => outdent(node).catch(toError(setError))}
+                        onFocusPrevious={() => focusRelative(node, -1)}
+                        onFocusNext={() => focusRelative(node, 1)}
+                        onMoveStart={(event, onTap) => startNodeDrag(node, event, onTap)}
+                        knowledgeCollapsed={collapsedKnowledge.has(node.id)}
+                        onToggleKnowledge={() => setCollapsedKnowledge(current => {
+                          const next = new Set(current)
+                          if (next.has(node.id)) next.delete(node.id)
+                          else next.add(node.id)
+                          return next
+                        })}
+                        onOpenKnowledge={title => setKnowledgeEditor({ id: node.id, title, answer: node.knowledge })}
+                        onTagClick={tag => loadTagResults(tag.name).catch(toError(setError))}
+                        onTagRemove={tag => unlinkNodeTag(node.id, tag).catch(toError(setError))}
+                        tagCatalog={tags}
+                        onTagAdd={name => addTag(node.id, name)}
+                        onTagError={toError(setError)}
+                        onConvertToWorkspace={title => setConvertWorkspaceCandidate({ id: node.id, title })}
+                        onSplitLines={() => runOutlineSelectionAction(node.id, "/api/nodes/split-lines")}
+                        onSetDivider={enabled => runOutlineSelectionAction(node.id, "/api/nodes/dividers", { enabled })}
+                        onTranslate={title => translateSelectedOutlines(node.id, title)}
+                        selectionActions={selectedNodeIds.has(node.id) ? selectionActions : undefined}
+                        isTranslating={Boolean(translationProgress)}
+                        onCopy={async () => {
+                          const state = flatStateRef.current;
+                          if (!state) return;
+                          const titles = getSelectedOutlineIds(node.id).flatMap(id => {
+                            const outline = state.nodes[id];
+                            return outline ? [readNodeDraft(id, "title") ?? outline.title] : [];
+                          });
+                          await navigator.clipboard.writeText(titles.join("\n"));
+                          showCopyNotice();
+                        }}
+                        onComplete={() => deleteNodeOptimistically(node, "complete").catch(toError(setError))}
+                        onDelete={() => deleteNodeOptimistically(node).catch(toError(setError))}
+                      />
                     );
-                  })}
-                </div>
+                  }}
+                </VirtualOutlineList>
               ) : isRecycleBinWorkspace ? (
                 <div className="outlineEmptyState">
                   {isSearching ? "No matching completed outlines" : "Recycle Bin is empty"}

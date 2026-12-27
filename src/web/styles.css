@@ -1471,6 +1471,7 @@ input.workspaceItemTitle:focus-visible {
 }
 
 .virtualOutlineRow {
+  contain: layout style;
   position: absolute;
   top: 0;
   right: 0;
@@ -3624,6 +3625,7 @@ body.isSelectingNodes .nodeTitlePreview {
 
   .outlineArtwork {
     --outline-grid-surface: var(--background);
+    background-attachment: scroll;
     position: sticky;
     top: 0;
     align-self: start;

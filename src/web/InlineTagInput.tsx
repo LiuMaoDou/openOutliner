@@ -43,7 +43,8 @@ export function useInlineTagInput({ nodeId, value, inputRef, tags, onAdd, onAppl
   const valueRef = useRef(value);
   valueRef.current = value;
   const menuRef = useRef<HTMLDivElement | null>(null);
-  const options = useMemo(() => inlineTagOptions(tags, trigger?.query ?? ""), [tags, trigger?.query]);
+  const query = trigger?.query;
+  const options = useMemo(() => query === undefined ? [] : inlineTagOptions(tags, query), [tags, query]);
   const selectedIndex = Math.min(activeIndex, Math.max(0, options.length - 1));
   const listId = `inline-tags-${nodeId}`;
 
