@@ -1,0 +1,115 @@
+.conflictTab .systemWorkspaceCount {
+  background: var(--danger-surface);
+  color: var(--danger-foreground);
+  padding: 2px 6px;
+  border-radius: 12px;
+}
+.sidebarCollapsed .conflictTab { position: relative; }
+.sidebarCollapsed .conflictTab .systemWorkspaceCount { position: absolute; right: 0; top: 0; }
+
+.conflictPage {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  background: var(--content-surface);
+  color: var(--foreground);
+  padding: 28px clamp(16px, 4vw, 52px) 64px;
+  font-size: 14px;
+  line-height: 1.55;
+  overflow-wrap: anywhere;
+}
+.conflictBody { max-width: 940px; margin: 0 auto; }
+.conflictPage :is(header, h2, .conflictActions, nav) {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.conflictPage header { justify-content: space-between; }
+.conflictPage :is(h1, h2, h3) { margin: 0; font-weight: 600; }
+.conflictPage h1 { font-size: clamp(22px, 3vw, 30px); letter-spacing: -0.04em; }
+.conflictPage h2 { font-size: 17px; }
+.conflictPage h3 { font-size: 15px; }
+.conflictPage p { color: var(--soft-foreground); margin: 8px 0 14px; }
+.conflictPage small { font-size: 12px; color: var(--muted-foreground); font-weight: 400; }
+.conflictPage button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 7px 12px;
+  gap: 6px;
+  font-size: 13px;
+  min-height: 36px;
+  color: var(--foreground);
+  background: var(--content-surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+}
+.conflictPage button:hover:not(:disabled) { background: var(--accent); }
+.conflictPage button:disabled { opacity: 0.5; }
+.conflictPage button:focus-visible { outline: 2px solid var(--ring); outline-offset: 2px; }
+.conflictPage nav { border-bottom: 1px solid var(--border); margin: 18px 0; }
+.conflictPage nav button {
+  color: var(--muted-foreground);
+  border: 0;
+  border-radius: 0;
+  border-bottom: 2px solid transparent;
+  padding: 10px 6px;
+}
+.conflictPage nav button[aria-pressed="true"] { color: var(--foreground); border-color: currentColor; font-weight: 600; }
+.conflictPage fieldset { min-width: 0; margin: 0; padding: 0; border: 0; }
+.conflictPage article {
+  margin: 0 0 16px;
+  padding: clamp(14px, 2.5vw, 24px);
+  border: 1px solid var(--border);
+  border-radius: 12px;
+}
+.conflictPage :is(details, .conflictField, .conflictDiff) { margin: 12px 0; }
+.conflictPage summary { cursor: pointer; font-size: 13px; color: var(--soft-foreground); }
+.conflictPage .conflictWarning { border-top: 1px solid var(--border); padding-top: 14px; margin: 18px 0 0; }
+.conflictPage .conflictWarning summary, .conflictPage [role="alert"] { color: var(--danger-foreground); }
+.conflictPage pre {
+  margin: 8px 0;
+  max-height: 18rem;
+  overflow: auto;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  user-select: text;
+  font: inherit;
+}
+.conflictPage .conflictDiff pre { font-size: 13px; }
+.conflictDiff small { display: block; }
+.conflictPair { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; margin: 12px 0; }
+.conflictPair > div {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  background: var(--sidebar);
+  border: 1px solid transparent;
+  border-radius: 8px;
+  padding: 14px;
+}
+.conflictPair strong { font-size: 12px; color: var(--soft-foreground); }
+.conflictPair button { margin-top: auto; align-self: start; }
+.conflictPair .chosen { border-color: var(--foreground); }
+.conflictPage button.conflictPrimary, .conflictPair .chosen button,
+.conflictPage button.conflictPrimary:hover:not(:disabled), .conflictPair .chosen button:hover:not(:disabled) {
+  border-color: var(--primary);
+  color: var(--primary-foreground);
+  background: var(--primary);
+}
+.conflictEmpty { display: grid; justify-items: center; gap: 12px; color: var(--muted-foreground); padding: 12vh 0; }
+@media (max-width: 760px) {
+  .conflictPage { padding: 14px 12px 52px; }
+  .conflictPage header {
+    position: sticky;
+    top: -14px;
+    z-index: 1;
+    padding: 12px 0 10px 42px;
+    margin-top: -14px;
+    background: var(--content-surface);
+  }
+  .conflictPage button { min-height: 40px; padding: 7px 10px; }
+  .conflictPair { grid-template-columns: minmax(0, 1fr); }
+}

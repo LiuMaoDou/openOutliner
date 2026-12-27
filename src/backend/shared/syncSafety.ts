@@ -5,6 +5,8 @@ export interface SnapshotBackup {
   date: string;
   data: Snapshot;
   kind?: "sync";
+  // Conflict copies are explicit recovery versions, never rotated by sync.
+  conflict?: { id: string; side: "local" | "cloud" | "later"; reasons: string[] };
   outlineHistory?: Row[];
 }
 

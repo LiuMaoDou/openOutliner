@@ -4,9 +4,10 @@ import { RECOVERY_CAPACITY_LABEL } from "./recoveryFile";
 import { CircleAlert, Database, FileDown, Upload, X } from "lucide-react";
 import { createPortal } from "react-dom";
 import { useEffect, useId, useLayoutEffect, useRef, useState, useSyncExternalStore, type CSSProperties } from "react";
-import { compareRecovery, downloadEditorDrafts, enterRecovery, pendingCreationList, recoverPendingCreations, downloadBackup, recoveryVersions, downloadRecovery, pendingEditorDrafts, resolveEditorDraft, getSyncStatus, resolveConflict, restoreRecovery, signIn, subscribeSync } from "./offline";
+import { compareRecovery, downloadEditorDrafts, enterRecovery, pendingCreationList, recoverPendingCreations, downloadBackup, recoveryVersions, downloadRecovery, pendingEditorDrafts, resolveEditorDraft, getSyncStatus, restoreRecovery, signIn, subscribeSync } from "./offline";
 
-export function SyncPanel({ embedded = false, compact = false }: {
+export function SyncPanel({ embedded = false, compact = false, onConflicts }: {
+  onConflicts?: () => void;
   embedded?: boolean;
   compact?: boolean;
 }) {
@@ -160,13 +161,9 @@ export function SyncPanel({ embedded = false, compact = false }: {
           <p>正在使用 JSON 恢复副本。自动同步已暂停，请下载备份后核对云端数据。</p>
           <button disabled={busy} onClick={() => void act(compareRecovery)}>核对云端版本</button>
         </div>}
-        {status.conflict && <div>
-          <p>检测到同步冲突或云端数据异常。选择后，另一版本会保留在本机恢复备份中。选择“本机”将以当前整套本机数据替换此次云端版本。请先核对并下载备份。</p>
-          <ul>{status.conflict.slice(0,10).map((text, i) => <li key={i}>{text}</li>)}</ul>
-          <button disabled={busy} onClick={() => void act(() => resolveConflict("cloud"))}>采用云端，备份本机</button>
-          <button disabled={busy} onClick={() => {
-            if (window.confirm("采用整套本机数据可能覆盖其他设备的修改，包括未发生冲突的内容。确认已核对并备份？")) void act(() => resolveConflict("local"));
-          }}>采用本机，备份云端</button>
+        {(status.conflict || !!status.draftConflicts?.length) && onConflicts && <div>
+          <p>{status.conflict ? "同步已暂停。请核对本机和云端版本。" : "编辑草稿与当前内容不一致。"}</p>
+          <button disabled={busy} onClick={() => { closePanel(); onConflicts(); }}>查看冲突记录</button>
         </div>}
         {Boolean(status.pendingCreations) && <div>
           <strong>待创建大纲恢复</strong>
@@ -184,8 +181,8 @@ export function SyncPanel({ embedded = false, compact = false }: {
             <summary>{draft.field === "title" ? "标题" : draft.field === "knowledge" ? "知识内容" : "备注"} · {draft.conflict ? "需要选择版本" : "等待保存"} · {new Date(draft.updatedAt).toLocaleTimeString()}</summary>
             <p>编辑草稿</p><pre>{draft.value || "（空内容）"}</pre>
             {draft.conflict && <><p>当前内容</p><pre>{draft.conflict.current === null ? "节点已删除，可下载备份保留草稿内容" : draft.conflict.current || "（空内容）"}</pre></>}
-            {draft.conflict?.current !== null && <button disabled={busy} onClick={() => void act(() => resolveEditorDraft(draft.id, "draft"))}>采用此草稿</button>}
-            <button disabled={busy} onClick={() => void act(() => resolveEditorDraft(draft.id, "current"))}>保留当前，归档草稿</button>
+            {draft.conflict?.current !== null && <button disabled={busy} onClick={() => void act(() => resolveEditorDraft(draft.id, "draft", draft.version))}>采用此草稿</button>}
+            <button disabled={busy} onClick={() => void act(() => resolveEditorDraft(draft.id, "current", draft.version))}>保留当前，归档草稿</button>
           </details>)}
         </div>}
       </div>

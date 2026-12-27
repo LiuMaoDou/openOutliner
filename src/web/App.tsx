@@ -44,6 +44,7 @@ import { Calendar } from "./Calendar";
 import { getSystemWorkspace, systemWorkspaces, TODAY_WORKSPACE_ID, type SystemWorkspace } from "../backend/shared/systemWorkspaces"
 import { canAddOutlineDivider, formatOutlineTitle, outlineTitleLabel, splitOutlineLines, splitOutlineTitle } from "../backend/shared/outlineTitle";
 import { onDragIntent } from "./dragIntent"
+import { ConflictPage, ConflictTab } from "./ConflictPage";
 import { SyncPanel } from "./SyncPanel";
 import { activatePrivacyScreen } from "./PrivacyScreen";
 import { beginNodeEdit, endNodeEdit, flushNodeDraft, readNodeDraft, stageNodeDraft, beginCreation, stageCreation, pendingCreation, endCreation } from "./offline";
@@ -208,6 +209,7 @@ const SIDEBAR_WIDTH_STORAGE_KEY = "openoutliner.sidebar-width";
 const INSPECTOR_WIDTH_STORAGE_KEY = "openoutliner.inspector-width";
 export const SYSTEM_CALENDAR_WORKSPACE_ID = "system:calendar";
 export const SYSTEM_TAGS_WORKSPACE_ID = "system:tags";
+const CONFLICTS_ID = "system:conflicts";
 export const SYSTEM_RECYCLE_BIN_WORKSPACE_ID = "system:recycle-bin";
 const systemWorkspaceIcons = {
   inbox: Inbox, today: Sun, week: CalendarRange, month: CalendarIcon, year: CalendarFold, life: InfinityIcon
@@ -481,6 +483,7 @@ export function App() {
     const currentId = workspaceIdRef.current;
     const nextId = currentId === SYSTEM_CALENDAR_WORKSPACE_ID
       || currentId === SYSTEM_TAGS_WORKSPACE_ID
+      || currentId === CONFLICTS_ID
       || currentId === SYSTEM_RECYCLE_BIN_WORKSPACE_ID
       || next.some(workspace => workspace.id === currentId)
       ? currentId
@@ -502,7 +505,7 @@ export function App() {
     }
     const requestId = ++treeRequestRef.current;
     const initialState = flatStateRef.current;
-    if (!id || id === SYSTEM_CALENDAR_WORKSPACE_ID || id === SYSTEM_TAGS_WORKSPACE_ID || id === SYSTEM_RECYCLE_BIN_WORKSPACE_ID) {
+    if (!id || id === CONFLICTS_ID || id === SYSTEM_CALENDAR_WORKSPACE_ID || id === SYSTEM_TAGS_WORKSPACE_ID || id === SYSTEM_RECYCLE_BIN_WORKSPACE_ID) {
       setFlatState(null);
       setVisibleIds([]);
       setSingleSelectedId("");
@@ -555,7 +558,7 @@ export function App() {
 
   const loadOutlineHistory = useCallback(async (id: string) => {
     const requestId = ++outlineHistoryRequestRef.current;
-    if (!id || id === SYSTEM_CALENDAR_WORKSPACE_ID || id === SYSTEM_TAGS_WORKSPACE_ID || id === SYSTEM_RECYCLE_BIN_WORKSPACE_ID) {
+    if (!id || id === CONFLICTS_ID || id === SYSTEM_CALENDAR_WORKSPACE_ID || id === SYSTEM_TAGS_WORKSPACE_ID || id === SYSTEM_RECYCLE_BIN_WORKSPACE_ID) {
       setOutlineHistory(EMPTY_OUTLINE_HISTORY);
       return;
     }
@@ -2476,6 +2479,8 @@ export function App() {
                 </button>
               )
             })}
+            <ConflictTab active={workspaceId === CONFLICTS_ID} compact={sidebarCompact}
+              onOpen={() => selectWorkspace(CONFLICTS_ID)} />
           </div>
           {!sidebarCompact && (
             <div className="sidebarLabel workspaceLabel">
@@ -2493,7 +2498,7 @@ export function App() {
           </div>
         </div>
         <div className="sidebarFooter">
-          <SyncPanel embedded compact={sidebarCompact} />
+          <SyncPanel embedded compact={sidebarCompact} onConflicts={() => selectWorkspace(CONFLICTS_ID)} />
           <button
             className="sidebarIconButton"
             type="button"
@@ -2697,7 +2702,7 @@ export function App() {
           </div>
         )}
 
-        {isCalendarWorkspace ? <Calendar workspaces={workspaces} search={search} onOpen={openOutlineNode} /> : <section
+        {workspaceId === CONFLICTS_ID ? <ConflictPage /> : isCalendarWorkspace ? <Calendar workspaces={workspaces} search={search} onOpen={openOutlineNode} /> : <section
           className={isInspectorOpen && !isSystemTagsWorkspace && !isRecycleBinWorkspace ? "contentGrid" : "contentGrid commentsClosed"}
           ref={contentGridRef}
           style={{ "--inspector-width": `${inspectorWidth}px` } as CSSProperties}

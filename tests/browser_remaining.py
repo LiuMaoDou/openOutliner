@@ -586,6 +586,8 @@ def database_recovery(browser, base, node):
         page.evaluate("window.dispatchEvent(new Event('focus'))")
         assert not calls
         page.get_by_text('核对云端版本').click()
+        page.get_by_text('查看冲突记录').click()
+        page.get_by_text('改用整套版本').click()
         expect(page.get_by_text('采用本机，备份云端')).to_be_visible()
         assert calls == ['GET']
         assert page.evaluate("""() => new Promise(resolve => {
@@ -753,9 +755,9 @@ def offline_replica_check(browser, base):
             const get = open.result.transaction('state').objectStore('state').get('current')
             get.onerror = () => reject(get.error)
             get.onsuccess = () => {
-              const {revision, conflict, backups} = get.result
+              const {revision, conflict} = get.result
               open.result.close()
-              resolve({revision, conflict: !!conflict, backup: backups.at(-1)?.data.nodes})
+              resolve({revision, conflict: !!conflict})
             }
           }
         })""")
@@ -791,22 +793,94 @@ def offline_replica_check(browser, base):
         sync(second)
         assert stored(second)['conflict']
         assert request(base, '/api/nodes/' + nodes[1]['id'])['title'] == 'Offline 1'
+        edit(second, 2, 'Edited while paused')
+        # Pending versions must survive a restart before any choice is made.
+        second.reload()
+        second.locator('.sidebar .syncIndicatorAttention').wait_for()
         second.locator('.sidebar .syncIndicator').click()
+        second.get_by_text('查看冲突记录').click()
+        expect(second.get_by_text('选用本机')).to_be_visible()
+        expect(second.locator('.conflictField pre').filter(has_text='Conflicting title')).to_be_visible()
+        second.get_by_text('改用整套版本').click()
         second.once('dialog', lambda dialog: dialog.dismiss())
         second.get_by_text('采用本机，备份云端').click()
         assert stored(second)['conflict']
-        second.get_by_text('采用云端，备份本机').click()
-        expect(second.get_by_text('采用云端，备份本机')).not_to_be_visible()
+        second.get_by_text('改用整套版本').click()
+        second.screenshot(path=str(ARTIFACTS/'conflict-desktop.png'))
+        second.set_viewport_size({'width': 390, 'height': 800})
+        second.get_by_text('选用云端').click()
+        assert second.locator('.conflictPage').evaluate('e => e.scrollWidth <= e.clientWidth')
+        second.screenshot(path=str(ARTIFACTS/'conflict-mobile.png'))
+        merge = second.get_by_text('合并并保留双方版本')
+        # Simulate a quota failure at commit. No choice or partial write
+        # should clear the conflict or change the database.
+        second.evaluate("""() => {
+          const put = IDBObjectStore.prototype.put
+          IDBObjectStore.prototype.put = function(value, key) {
+            if (key === 'current') {
+              IDBObjectStore.prototype.put = put
+              throw new DOMException('Test quota', 'QuotaExceededError')
+            }
+            return put.apply(this, arguments)
+          }
+        }""")
+        merge.click()
+        expect(second.locator('.conflictPage [role=alert]')).to_contain_text('Test quota')
+        assert stored(second)['conflict']
+        merge.click()
+        expect(second.get_by_text('没有待处理的冲突')).to_be_visible()
+        sync(second)
+        sync(first)
         sync(third)
         revision = request(base, '/api/sync')['revision']
-        for page in pages:
+        for page in [first, third]:
             expect(row(page, nodes[0]).locator('.nodeTitlePreview')).to_have_text('First device')
+            expect(row(page, nodes[1]).locator('.nodeTitlePreview')).to_have_text('Another pending change')
+            expect(row(page, nodes[2]).locator('.nodeTitlePreview')).to_have_text('Edited while paused')
             assert stored(page)['revision'] == revision
         state = stored(second)
-        assert not state['conflict']
-        backup = {node['id']: node['title'] for node in state['backup']}
-        assert backup[nodes[0]['id']] == 'Conflicting title'
-        assert backup[nodes[1]['id']] == 'Another pending change'
+        assert not state['conflict'] and state['revision'] == revision
+        second.reload()
+        second.get_by_role('button', name='Open sidebar').click()
+        second.get_by_role('button', name='冲突记录', exact=True).click()
+        second.get_by_text('历史记录 · 1').click()
+        for side, title in [('本机', 'Conflicting title'), ('云端', 'First device'), ('处理前的本机', 'Conflicting title')]:
+            with second.expect_download() as result:
+                second.get_by_text(f'下载{side}版本').click()
+            data = json.loads(result.value.path().read_text())
+            assert data['format'] == 'openoutliner-recovery-v1'
+            backup = {node['id']: node['title'] for node in data['local']['nodes']}
+            assert backup[nodes[0]['id']] == title
+            if side == '本机':
+                assert backup[nodes[1]['id']] == 'Another pending change'
+                assert backup[nodes[2]['id']] == 'Offline 2'
+            if side == '处理前的本机':
+                assert backup[nodes[2]['id']] == 'Edited while paused'
+
+        # Round-trip the full backup on a different device. Imported copies
+        # are history only and must not reactivate or upload a conflict.
+        with second.expect_download() as result:
+            second.get_by_text('下载完整备份').click()
+        full = result.value.path().read_bytes()
+        third.context.set_offline(True)
+        third.locator('.sidebar .syncIndicator').click()
+        third.once('dialog', lambda dialog: dialog.accept())
+        third.locator('.syncPanel input[type=file]').set_input_files({
+            'name': 'full.json', 'mimeType': 'application/json', 'buffer': full
+        })
+        third.wait_for_function('''() => new Promise(resolve => {
+          const open = indexedDB.open('openoutliner-offline-v1')
+          open.onsuccess = () => {
+            const range = IDBKeyRange.bound('conflict-copy:', 'conflict-copy:\\uffff')
+            const count = open.result.transaction('state').objectStore('state').count(range)
+            count.onsuccess = () => { open.result.close(); resolve(count.result === 3) }
+          }
+        })''', timeout=10000)
+        third.get_by_role('button', name='关闭备份与恢复').click()
+        third.get_by_role('button', name='冲突记录', exact=True).click()
+        third.get_by_text('历史记录 · 1').click()
+        expect(third.get_by_text('下载处理前的本机版本')).to_be_visible()
+        assert not stored(third)['conflict']
     finally:
         for device in devices:
             device.close()
