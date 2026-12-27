@@ -721,6 +721,97 @@ def failed_attachment_cannot_replace_archive(browser, base, first, second):
         context.close()
 
 
+def offline_replica_check(browser, base):
+    workspace = request(base, '/api/workspaces', {'name': 'Independent devices'})
+    nodes = [request(base, '/api/nodes', {'parentId': workspace['rootNodeId'], 'title': f'Original {i}'})
+             for i in range(3)]
+    devices = [browser.new_context(service_workers='block') for _ in nodes]
+
+    def edit(page, index, title):
+        target = row(page, nodes[index])
+        target.locator('.nodeTitlePreview').click()
+        page.evaluate("""() => { window.saved = new Promise(resolve =>
+            window.addEventListener('outliner-draft-saved', e => resolve(e.detail.value), {once: true})) }""")
+        target.locator('textarea.nodeTitle').fill(title)
+        # Background refresh waits until the active editor loses focus.
+        target.locator('textarea.nodeTitle').blur()
+        page.wait_for_function("async title => await window.saved === title", arg=title, timeout=10000)
+
+    def sync(page):
+        page.context.set_offline(False)
+        page.evaluate("""async () => {
+          await navigator.locks.request('openoutliner-sync', () => {})
+          window.dispatchEvent(new Event('online'))
+          await navigator.locks.request('openoutliner-sync', () => {})
+        }""")
+
+    def stored(page):
+        return page.evaluate("""() => new Promise((resolve, reject) => {
+          const open = indexedDB.open('openoutliner-offline-v1')
+          open.onerror = () => reject(open.error)
+          open.onsuccess = () => {
+            const get = open.result.transaction('state').objectStore('state').get('current')
+            get.onerror = () => reject(get.error)
+            get.onsuccess = () => {
+              const {revision, conflict, backups} = get.result
+              open.result.close()
+              resolve({revision, conflict: !!conflict, backup: backups.at(-1)?.data.nodes})
+            }
+          }
+        })""")
+
+    try:
+        pages = [device.new_page() for device in devices]
+        for page in pages:
+            page.goto(base)
+            page.locator('#sidebar-system-workspaces').wait_for()
+            switch(page, workspace, nodes[0])
+            sync(page)
+            page.context.set_offline(True)
+        before = request(base, '/api/sync')['revision']
+        for i, page in enumerate(pages):
+            edit(page, i, f'Offline {i}')
+        assert request(base, '/api/sync')['revision'] == before
+        for i in (2, 0, 1):
+            sync(pages[i])
+        revision = request(base, '/api/sync')['revision']
+        for page in pages:
+            sync(page)
+            assert stored(page)['revision'] == revision
+            for i, node in enumerate(nodes):
+                expect(row(page, node).locator('.nodeTitlePreview')).to_have_text(f'Offline {i}')
+
+        first, second, third = pages
+        first.context.set_offline(True)
+        second.context.set_offline(True)
+        edit(first, 0, 'First device')
+        edit(second, 0, 'Conflicting title')
+        edit(second, 1, 'Another pending change')
+        sync(first)
+        sync(second)
+        assert stored(second)['conflict']
+        assert request(base, '/api/nodes/' + nodes[1]['id'])['title'] == 'Offline 1'
+        second.locator('.sidebar .syncIndicator').click()
+        second.once('dialog', lambda dialog: dialog.dismiss())
+        second.get_by_text('采用本机，备份云端').click()
+        assert stored(second)['conflict']
+        second.get_by_text('采用云端，备份本机').click()
+        expect(second.get_by_text('采用云端，备份本机')).not_to_be_visible()
+        sync(third)
+        revision = request(base, '/api/sync')['revision']
+        for page in pages:
+            expect(row(page, nodes[0]).locator('.nodeTitlePreview')).to_have_text('First device')
+            assert stored(page)['revision'] == revision
+        state = stored(second)
+        assert not state['conflict']
+        backup = {node['id']: node['title'] for node in state['backup']}
+        assert backup[nodes[0]['id']] == 'Conflicting title'
+        assert backup[nodes[1]['id']] == 'Another pending change'
+    finally:
+        for device in devices:
+            device.close()
+
+
 def run():
     with tempfile.TemporaryDirectory(prefix='oo-remaining-') as directory, socket.socket() as probe:
         probe.bind(('127.0.0.1',0));port=probe.getsockname()[1];probe.close()
@@ -788,6 +879,8 @@ def run():
                         print('PASS transient storage startup, draft failure isolation, and atomic recovery', flush=True)
                         system_drop_check(browser, base)
                         print('PASS offline outline drops onto all System lists', flush=True)
+                        offline_replica_check(browser, base)
+                        print('PASS three offline devices, atomic conflict and recovery backup', flush=True)
                         mobile_touch_check(browser, base)
                         print('PASS mobile scrolling, tap to edit, long-press drag and dismissible login', flush=True)
                     finally:browser.close()

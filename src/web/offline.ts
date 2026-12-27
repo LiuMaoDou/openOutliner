@@ -16,6 +16,7 @@ import { backupBeforeSync, removedSystemWorkspaceNames, type SnapshotBackup } fr
 interface Conflict { current: Snapshot; conflicts: string[] }
 interface Saved { detached?: boolean; bytes: Uint8Array; base: Snapshot; revision: string; conflict?: Conflict; backups: SnapshotBackup[]; schemaVersion?: number }
 import { canonicalSnapshot, type FullEnvelope, type SyncEnvelope } from "../backend/shared/syncProtocol.js";
+import { waitForOutlineIdle } from "./scrollIdle"
 import { runDatabase } from "./databaseClient"
 import { digestSnapshot } from "./databaseTasks"
 export interface SyncStatus { failure?: ReturnType<typeof diagnose>; detached?: boolean; text: string; pending: number; needsLogin?: boolean; conflict?: string[]; error?: string; localSaveError?: string; drafts?: number; archivedDrafts?: number; pendingCreations?: number; draftConflicts?: EditorDraft[]; ready: boolean }
@@ -451,6 +452,11 @@ export async function synchronize(): Promise<void> {
       }
       if (!response.ok) throw new Error(`云端暂不可用 (${response.status})，修改仍保存在本机。`);
       const envelope = await response.json() as SyncEnvelope;
+      // Let a mobile fling finish before cloning the incoming tree or
+      // refreshing the UI. The data lock is free for edits during this wait.
+      if (sent && (changes.length || envelope.version === 1 || envelope.changes?.length)) {
+        await waitForOutlineIdle();
+      }
       let decoded: FullEnvelope | null;
       try {
         decoded = envelope.version === 1 ? envelope
@@ -598,7 +604,10 @@ export async function resolveConflict(choice: "cloud" | "local") {
       }
       state.detached = false;
       if (choice === "cloud") { replaceSnapshot(sql, cloud); state.bytes = db.export(); }
+      // The next delta must start at the reviewed snapshot, even when
+      // choosing local content. A later cloud edit still goes through merge.
       state.base = cloud;
+      state.revision = await digestSnapshot(canonicalSnapshot(cloud));
       state.conflict = undefined;
       await save(state);
     } finally { db.close(); }

@@ -4,6 +4,7 @@ import { Check, CircleHelp, CircleCheck, Calendar as CalendarIcon, CalendarDays,
   ChevronDown, ChevronLeft, ChevronRight, FolderTree, Inbox, Infinity as InfinityIcon, Languages,
   EyeOff, Monitor, Moon, PanelLeft, PanelRight, Plus, Search, Sun, Tags as TagsIcon, Trash2, Undo2, X } from "lucide-react";
 import { WorkspaceTreeIcon } from "./workspaceIcons";
+import { noteOutlineScroll } from "./scrollIdle";
 import { VirtualOutlineList, type OutlineListHandle } from "./VirtualOutlineList";
 import React, {
   useCallback,
@@ -876,7 +877,11 @@ export function App() {
     observer.observe(surface);
     const header = outlineSurfaceRef.current?.querySelector(".outlineHeader");
     if (header) observer.observe(header);
-    return () => observer.disconnect();
+    if (compactLayout) surface.addEventListener("scroll", noteOutlineScroll, { passive: true });
+    return () => {
+      observer.disconnect();
+      surface.removeEventListener("scroll", noteOutlineScroll);
+    };
   }, [compactLayout, workspaceId, visibleItemCount > 0]);
 
   const focusWhenReady = useCallback((nodeId: string, selection?: TitleSelection, attempts = 0) => {

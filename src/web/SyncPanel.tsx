@@ -165,7 +165,7 @@ export function SyncPanel({ embedded = false, compact = false }: {
           <ul>{status.conflict.slice(0,10).map((text, i) => <li key={i}>{text}</li>)}</ul>
           <button disabled={busy} onClick={() => void act(() => resolveConflict("cloud"))}>采用云端，备份本机</button>
           <button disabled={busy} onClick={() => {
-            if (!status.detached || window.confirm("采用本机副本可能删除云端和其他设备的数据。确认已核对并备份？")) void act(() => resolveConflict("local"));
+            if (window.confirm("采用整套本机数据可能覆盖其他设备的修改，包括未发生冲突的内容。确认已核对并备份？")) void act(() => resolveConflict("local"));
           }}>采用本机，备份云端</button>
         </div>}
         {Boolean(status.pendingCreations) && <div>

@@ -41,7 +41,7 @@ def seed(base, database):
         db.close()
 
 
-def measure(browser, base, slowdown):
+def measure(browser, base, slowdown, sync_count):
     with browser.new_context(viewport={'width': 390, 'height': 800}, is_mobile=True,
                              has_touch=True, service_workers='block') as context:
         page = context.new_page()
@@ -56,7 +56,7 @@ def measure(browser, base, slowdown):
         session.send('Emulation.setCPUThrottlingRate', {'rate': slowdown})
         responses = []
         page.on('response', lambda r: responses.append(r.status) if '/api/sync?' in r.url else None)
-        frames, gaps, tasks = page.evaluate("""() => new Promise(resolve => {
+        frames, gaps, tasks = page.evaluate("""syncCount => new Promise(resolve => {
           const surface = document.querySelector('.contentGrid')
           const frames = [], tasks = []
           const observer = new PerformanceObserver(list => tasks.push(...list.getEntries()))
@@ -71,30 +71,32 @@ def measure(browser, base, slowdown):
             const rows = surface.querySelectorAll('.virtualOutlineRow')
             if (!rows.length || rows[rows.length - 1].getBoundingClientRect().bottom < top + surface.clientHeight - 5 ||
                 (surface.scrollTop > 190 && rows[0].getBoundingClientRect().top > top + 4)) gaps++
-            if (syncs < 3 && elapsed > 500 + syncs * 1600) {
+            if (syncs < syncCount && elapsed > 500 + syncs * 1600) {
               window.dispatchEvent(new Event('online'))
               syncs++
             }
             if (elapsed >= 5200) {
               tasks.push(...observer.takeRecords())
               observer.disconnect()
-              resolve([frames, gaps, tasks.length])
+              resolve([frames, gaps, tasks.map(task => task.duration)])
               return
             }
             surface.scrollTop = 5800 * (1 - Math.abs(2 * elapsed / 5200 - 1))
             requestAnimationFrame(tick)
           }
           requestAnimationFrame(tick)
-        })""")
+        })""", sync_count)
         page.evaluate("navigator.locks.request('openoutliner-sync', () => {})")
         assert not errors, errors
-        assert responses == [200, 200, 200], f'Incomplete sync load: {responses}'
+        assert responses == [200] * sync_count, f'Incomplete sync load: {responses}'
         return dict(fps=round(1000 * len(frames) / sum(frames), 1),
                     p95_ms=round(sorted(frames)[int(len(frames) * .95)], 1),
-                    worst_ms=round(max(frames), 1), long_tasks=tasks, uncovered_frames=gaps)
+                    p99_ms=round(sorted(frames)[int(len(frames) * .99)], 1),
+                    worst_ms=round(max(frames), 1), over_100_ms=sum(round(ms, 1) > 100 for ms in frames),
+                    long_tasks=len(tasks), long_task_ms=round(sum(tasks), 1), uncovered_frames=gaps)
 
 
-def run(runs, slowdown):
+def run(runs, slowdown, sync_count=3):
     with tempfile.TemporaryDirectory() as directory:
         with socket.socket() as probe:
             probe.bind(('127.0.0.1', 0))
@@ -117,7 +119,7 @@ def run(runs, slowdown):
                 browser = playwright.chromium.launch(executable_path=os.getenv('OO_CHROMIUM_PATH'))
                 results = []
                 for _ in range(runs):
-                    results.append(measure(browser, base, slowdown))
+                    results.append(measure(browser, base, slowdown, sync_count))
                     print(json.dumps(results[-1]), flush=True)
                 browser.close()
                 print('Median', json.dumps({k: median(r[k] for r in results) for k in results[0]}))
@@ -130,7 +132,8 @@ if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--runs', type=int, default=4)
     parser.add_argument('--slowdown', type=float, default=2)
+    parser.add_argument('--no-sync', action='store_true', help='Skip the three online events for a scroll-only control')
     args = parser.parse_args()
     if args.runs < 1 or args.slowdown < 1:
         parser.error('runs and slowdown must be at least 1')
-    run(args.runs, args.slowdown)
+    run(args.runs, args.slowdown, 0 if args.no_sync else 3)

@@ -4,7 +4,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import rehypeSanitize, { defaultSchema } from "rehype-sanitize";
-import { rehypeTitleFormatting, sourceTextOffsets, type TitleHastNode } from "../src/web/titleSourceMap";
+import { rehypeTitleFormatting, simpleEmphasis, sourceTextOffsets, type TitleHastNode } from "../src/web/titleSourceMap";
 const schema = { ...defaultSchema, tagNames: [...defaultSchema.tagNames!, "span", "mark"], attributes: {
   ...defaultSchema.attributes, span: [["dataSourceOffsets", /^[0-9,]+$/], ["className", /^markdownTextColor-/]]
 } };
@@ -51,3 +51,19 @@ describe("source coordinates through the actual Markdown pipeline", () => {
     expect(sourceTextOffsets("abc", "changed", 0)).toBeNull();
   });
 });
+
+describe("short title previews", () => {
+  it.each([
+    ["**Hello** world", "strong"], ["复习 *数学* 内容", "em"],
+    ["Todo ~~later~~", "del"], ["==重点==", "mark"], ["Unit 4 **微积分**", "strong"]
+  ])("keeps the same text and caret offsets as Markdown for %s", (source, tag) => {
+    const preview = simpleEmphasis(source)!
+    expect(preview.tag).toBe(tag)
+    const rendered = [preview.before, preview.inner, preview.after].filter(leaf => leaf.text)
+    expect(rendered.map(leaf => ({ text: leaf.text, offsets: leaf.offsets.split(",").map(Number) }))).toEqual(leaves(source))
+  })
+
+  it.each(["**A *B* C**", "**[docs](https://example.com)**", " *indent*", "** spaced **",
+    "one**two**", "**a** and **b**", "==A &amp; B==", "**<b>text</b>**", "a\n*b*"])(
+    "leaves ambiguous or complex input to the full parser: %s", source => expect(simpleEmphasis(source)).toBeUndefined())
+})

@@ -9,8 +9,12 @@ import { checkLocal, openLocal } from "./localDatabase"
 import { needsStoredUpgrade, type StoredState } from "../backend/shared/storedState.js"
 import { openStore, readRecords, StorageFailure } from "./storageHealth"
 
-export async function digestSnapshot(value: string): Promise<string> {
-  const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(value))
+export function digestSnapshot(value: string) {
+  return digestBytes(new TextEncoder().encode(value))
+}
+
+async function digestBytes(bytes: Uint8Array<ArrayBuffer>): Promise<string> {
+  const digest = await crypto.subtle.digest("SHA-256", bytes)
   return Array.from(new Uint8Array(digest), byte => byte.toString(16).padStart(2, "0")).join("")
 }
 
@@ -43,20 +47,43 @@ async function readActiveStore(name: string) {
   } catch { /* Let the page diagnose storage failures or retry on its connection. */ }
 }
 
+// A cloud revision alone cannot identify local data. Offline edits can
+// change SQLite without changing the revision. Remember only the hashes of
+// the last matching pair, never the notes or the database. Every call still
+// reads IndexedDB under the data lock, including after a request in flight.
+let cleanPair: string | undefined
+async function pairKey(state: StoredState, serializedBase: string) {
+  if (!(state.bytes.buffer instanceof ArrayBuffer) || state.bytes.byteLength > 16 * 1024 * 1024 ||
+      serializedBase.length > 8 * 1024 * 1024) return
+  try {
+    const bytes = new Uint8Array(state.bytes.buffer, state.bytes.byteOffset, state.bytes.byteLength)
+    return await digestBytes(bytes) + ":" + await digestSnapshot(serializedBase)
+  } catch { /* Hashing is optional here. Fall back to the SQLite comparison. */ }
+}
+
 // Only the caller can commit a write or acknowledge a draft.
 export const databaseTasks = {
   async storedStatus(name: string) {
     const records = await readActiveStore(name)
     if (!records) return
     const { state, commits } = records
+    const cached = cleanPair
+    if (cached && await pairKey(state, JSON.stringify(state.base)) === cached) {
+      return { commits, pending: 0 }
+    }
     return { commits, pending: await databaseTasks.status(state.bytes, state.base, false) }
   },
   async storedSync(name: string) {
     const records = await readActiveStore(name)
     if (!records) return
     const { state, commits } = records
-    const { changes, data } = await databaseTasks.prepare(state.bytes, state.base)
-    const base = new Blob([JSON.stringify(state.base)])
+    const serialized = JSON.stringify(state.base)
+    const key = await pairKey(state, serialized)
+    const { changes, data } = key && key === cleanPair
+      ? { changes: [], data: undefined }
+      : await databaseTasks.prepare(state.bytes, state.base)
+    cleanPair = changes.length ? undefined : key
+    const base = new Blob([serialized])
     return { commits, revision: state.revision, changes, base, data: data ? new Blob([JSON.stringify(data)]) : base }
   },
   read(bytes: Uint8Array, paths: string[]) {

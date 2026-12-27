@@ -110,3 +110,22 @@ export function sourceOffsetForText(node: Node, offset: number): number | null {
   if (!offsets || offsets.length !== (node.textContent?.length ?? 0) + 1 || offsets.some(value => !Number.isSafeInteger(value))) return null;
   return offsets[Math.max(0, Math.min(offset, offsets.length - 1))];
 }
+
+// A single space-delimited emphasis run can be rendered without starting
+// the Markdown pipeline. Reject ambiguous delimiters, nested markup, URLs,
+// escapes and entities. Each leaf still needs exact UTF-16 caret positions.
+export function simpleEmphasis(source: string) {
+  if (source.length > 512 || source.trim() !== source) return
+  const match = /^([\p{L}\p{N} ,!?]*)(\*\*?|~~|==)([\p{L}\p{N} ,!?]+)\2([\p{L}\p{N} ,!?]*)$/u.exec(source)
+  if (!match) return
+  const [, before, marker, text, after] = match
+  if ((before && !before.endsWith(" ")) || (after && !after.startsWith(" ")) || text.trim() !== text) return
+  const tag = marker === "**" ? "strong" : marker === "*" ? "em" : marker === "~~" ? "del" : "mark"
+  const leaf = (value: string, start: number) => ({
+    text: value, offsets: sourceTextOffsets(value, value, start)!.join(",")
+  })
+  return {
+    tag, before: leaf(before, 0), inner: leaf(text, before.length + marker.length),
+    after: leaf(after, source.length - after.length)
+  } as const
+}

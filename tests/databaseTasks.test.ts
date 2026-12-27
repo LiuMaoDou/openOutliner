@@ -5,6 +5,8 @@ import { migrate } from "../src/backend/shared/schema.js"
 import { snapshot } from "../src/backend/shared/sync.js"
 import { canonicalSnapshot } from "../src/backend/shared/syncProtocol.js"
 import { databaseTasks, digestSnapshot } from "../src/web/databaseTasks"
+import * as storage from "../src/web/storageHealth"
+import { SCHEMA_VERSION } from "../src/backend/shared/schema.js"
 import * as local from "../src/web/localDatabase"
 import { sqlJsAdapter } from "../src/web/sqlJsAdapter"
 
@@ -68,6 +70,41 @@ describe("offline database tasks", () => {
     const blocked = await databaseTasks.apply(bytes, removed, base, [])
     expect(blocked.conflicts?.length).toBeGreaterThan(0)
     expect(blocked.bytes).toBeUndefined()
+  })
+
+  it("reuses clean comparisons only for matching SQLite and baseline contents", async () => {
+    const { a, base, bytes } = await fixture()
+    const revision = await digestSnapshot(canonicalSnapshot(base))
+    const state = { base, bytes, revision, schemaVersion: SCHEMA_VERSION }
+    const close = vi.fn()
+    const openStore = vi.spyOn(storage, "openStore").mockResolvedValue({ close } as unknown as IDBDatabase)
+    const read = vi.spyOn(storage, "readRecords").mockImplementation(async () => ({
+      state: structuredClone(state), commits: ["restored"]
+    }))
+    const prepare = vi.spyOn(databaseTasks, "prepare")
+    try {
+      const name = "test"
+      expect((await databaseTasks.storedSync(name))?.changes).toEqual([])
+      expect(await databaseTasks.storedStatus(name)).toEqual({ pending: 0, commits: ["restored"] })
+      expect((await databaseTasks.storedSync(name))?.changes).toEqual([])
+      expect(prepare).toHaveBeenCalledTimes(1)
+      // A different tab changes the database during the fetch. The cloud
+      // revision is still identical, and so is the original baseline.
+      state.bytes = (await databaseTasks.write(bytes, "PATCH", `/api/nodes/${a.id}`, { title: "Offline" })).bytes
+      expect((await databaseTasks.storedStatus(name))?.pending).toBe(1)
+      expect((await databaseTasks.storedSync(name))?.changes).toMatchObject([{ after: { title: "Offline" } }])
+      state.bytes = bytes
+      await databaseTasks.storedSync(name)
+      state.base.nodes.find(row => row.id === a.id)!.body = "Changed baseline"
+      expect((await databaseTasks.storedStatus(name))?.pending).toBe(1)
+      expect((await databaseTasks.storedSync(name))?.changes).toHaveLength(1)
+      expect(read).toHaveBeenCalledTimes(8)
+      expect(close).toHaveBeenCalledTimes(8)
+    } finally {
+      prepare.mockRestore()
+      read.mockRestore()
+      openStore.mockRestore()
+    }
   })
 
   it("only reports an unchanged delta after verifying the baseline and revision", async () => {

@@ -9,7 +9,7 @@ import { memo, useCallback, useEffect, useLayoutEffect, useRef, useState, type C
 import type { Tag } from "./api";
 import type { FlatNodeData } from "./flatTree";
 import { clearTitleNativeSelection } from "./selectionOwnership";
-import { rehypeTitleFormatting } from "./titleSourceMap";
+import { rehypeTitleFormatting, simpleEmphasis } from "./titleSourceMap";
 import { canAddOutlineDivider, formatOutlineTitle, splitOutlineLines, splitOutlineTitle } from "../backend/shared/outlineTitle";
 import { useInlineTagInput } from "./InlineTagInput";
 import { beginNodeEdit, endNodeEdit, flushNodeDraft, readNodeDraft, stageNodeDraft } from "./offline";
@@ -37,9 +37,14 @@ const TitleContent = memo(function TitleContent({ previewTitle }: { previewTitle
   // Leave punctuation that could start Markdown, GFM links or entities to the parser.
   const literal = /^[a-zA-Z0-9 ,!?\u0080-\uffff]+$/.test(previewTitle) && previewTitle.trim() === previewTitle
     || isMarkdownThematicBreak(previewTitle);
-  return literal ? (
-    <span><span className="nodeTitleInlineText">{previewTitle}</span></span>
-  ) : (
+  if (literal) return <span><span className="nodeTitleInlineText">{previewTitle}</span></span>
+  const emphasis = simpleEmphasis(previewTitle)
+  if (emphasis) {
+    const { tag: Tag, before, inner, after } = emphasis
+    const render = (leaf: typeof inner) => leaf.text && <span data-source-offsets={leaf.offsets}>{leaf.text}</span>
+    return <span><span className="nodeTitleInlineText">{render(before)}<Tag>{render(inner)}</Tag>{render(after)}</span></span>
+  }
+  return (
     <ReactMarkdown
       allowedElements={["p", "strong", "em", "del", "code", "a", "br", "mark", "span"]}
       rehypePlugins={[rehypeTitleFormatting, [rehypeSanitize, markdownSanitizeSchema]]}
