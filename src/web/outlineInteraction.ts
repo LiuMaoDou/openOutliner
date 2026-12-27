@@ -214,31 +214,73 @@ export function getPreviewSelectionStart(container: HTMLElement, clientX: number
   return Math.max(0, Math.min(offset, title.length));
 }
 
-function getMeasuredTextCaret(root: Node, clientX: number, clientY: number) {
+function getMeasuredTextCaret(root: Node, clientX: number, clientY: number): { node: Node; offset: number } | null {
   const document = root.ownerDocument;
   if (!document) return null;
   let best: { node: Node; offset: number } | null = null;
   let bestDistance = Infinity;
   const walk = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
-  let node: Node | null;
   const range = document.createRange();
-  while ((node = walk.nextNode())) {
-    const value = node.textContent ?? "";
-    for (let index = 0; index < value.length;) {
-      const length = (value.codePointAt(index) ?? 0) > 0xffff ? 2 : 1;
-      range.setStart(node, index); range.setEnd(node, index + length);
-      const rect = range.getBoundingClientRect();
-      if (rect.width || rect.height) {
-        const vertical = clientY < rect.top ? rect.top - clientY : clientY > rect.bottom ? clientY - rect.bottom : 0;
-        const horizontal = clientX < rect.left ? rect.left - clientX : clientX > rect.right ? clientX - rect.right : 0;
-        const distance = vertical * 1000 + horizontal;
-        if (distance < bestDistance) {
-          bestDistance = distance;
-          best = { node, offset: clientX <= rect.left + rect.width / 2 ? index : index + length };
+  const distance = (rect: DOMRect) => {
+    const vertical = Math.max(0, rect.top - clientY, clientY - rect.bottom);
+    const horizontal = Math.max(0, rect.left - clientX, clientX - rect.right);
+    return vertical * 1000 + horizontal;
+  };
+
+  // A range encloses the glyph boxes of its children, even for wrapped
+  // and bidirectional text. Search the closer half first, keeping ties
+  // in source order just like an exhaustive code-point walk.
+  for (let node = walk.nextNode(); node; node = walk.nextNode()) {
+    const text = node as Text;
+    const value = text.data;
+    let bestIndex = Infinity;
+    const measure = (start: number, end: number) => {
+      range.setStart(text, start);
+      range.setEnd(text, end);
+      return range;
+    };
+    const hasBreaks = /[\r\n]/.test(value);
+    const nearest = (start: number, end: number) => {
+      const part = measure(start, end);
+      if (!hasBreaks) return distance(part.getBoundingClientRect());
+      // The union box omits zero-width line breaks. Keep those hit areas,
+      // including empty lines at the beginning or end of either half.
+      let score = Infinity;
+      for (const rect of part.getClientRects()) score = Math.min(score, distance(rect));
+      return score;
+    };
+    const visit = (start: number, end: number, lowerBound: number) => {
+      if (lowerBound > bestDistance) return;
+      if (end - start > 12) {
+        let middle = start + Math.floor((end - start) / 2);
+        // Keep both UTF-16 units of an astral character in one half.
+        if (value.codePointAt(middle - 1)! > 0xffff) middle++;
+        const left = nearest(start, middle);
+        const right = nearest(middle, end);
+        if (left <= right) {
+          visit(start, middle, left);
+          visit(middle, end, right);
+        } else {
+          visit(middle, end, right);
+          visit(start, middle, left);
         }
+        return;
       }
-      index += length;
-    }
+      for (let index = start; index < end;) {
+        const length = value.codePointAt(index)! > 0xffff ? 2 : 1;
+        const rect = measure(index, index + length).getBoundingClientRect();
+        const score = distance(rect);
+        if ((rect.width || rect.height) && (score < bestDistance ||
+          (score === bestDistance && best?.node === text && index < bestIndex))) {
+          bestDistance = score;
+          bestIndex = index;
+          best = { node: text, offset: clientX <= rect.left + rect.width / 2 ? index : index + length };
+        }
+        index += length;
+      }
+    };
+    visit(0, value.length, 0);
+    if (bestDistance === 0) break;
   }
   return best;
 }
