@@ -31,6 +31,21 @@ describe("incremental sync", () => {
     } finally { db.close(); }
   });
 
+  it("checks an unchanged snapshot once and rejects a mismatched base or result", async () => {
+    const db = openDatabase(":memory:");
+    try {
+      new OutlinerService(db).ensureTodayWorkspace();
+      const base = new SyncService(db).pull();
+      const empty = { version: 2 as const, changes: [], baseRevision: base.revision, revision: base.revision };
+      let checks = 0;
+      const result = await decodeEnvelope(empty, base.data, base.revision, text => { checks++; return digest(text); });
+      expect(checks).toBe(1);
+      expect(result.data).toBe(base.data);
+      await expect(decodeEnvelope({ ...empty, revision: "wrong" }, base.data, base.revision, digest)).rejects.toThrow("checksum");
+      await expect(decodeEnvelope(empty, { ...base.data, nodes: [] }, base.revision, digest)).rejects.toThrow("baseline");
+    } finally { db.close(); }
+  });
+
   it("applies a title change without rebuilding tables and rolls back invalid data", () => {
     const db = openDatabase(":memory:");
     try {

@@ -12,6 +12,8 @@ it("precaches the entry dependency graph and SQL runtime without every lazy icon
     "assets/main.js": { type: "chunk", isEntry: true, imports: ["assets/shared.js"], dynamicImports: ["assets/icon.js"] },
     "assets/shared.js": { type: "chunk", isEntry: false, imports: [] },
     "assets/icon.js": { type: "chunk", isEntry: false, imports: [] },
+    "assets/KnowledgeEditor-abc.js": { type: "chunk", name: "KnowledgeEditor", isEntry: false, imports: ["assets/editor-dependency.js"] },
+    "assets/editor-dependency.js": { type: "chunk", isEntry: false, imports: [] },
     "assets/main.css": { type: "asset" },
     "assets/sql.wasm": { type: "asset" },
     "assets/cjk.woff2": { type: "asset" },
@@ -19,6 +21,8 @@ it("precaches the entry dependency graph and SQL runtime without every lazy icon
   } as unknown as OutputBundle;
   const { shell, assets } = offlineAssets(bundle);
   expect(shell).toEqual(expect.arrayContaining(["/", "/assets/main.js", "/assets/shared.js", "/assets/main.css", "/assets/sql.wasm"]));
+  expect(shell).toContain("/assets/KnowledgeEditor-abc.js");
+  expect(shell).toContain("/assets/editor-dependency.js");
   expect(shell).not.toContain("/assets/icon.js");
   expect(shell).not.toContain("/assets/cjk.woff2");
   expect(assets).toContain("/assets/icon.js");

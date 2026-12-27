@@ -13,7 +13,8 @@ export function equal(a: unknown, b: unknown): boolean {
   if (a === b) return true;
   if (!a || !b || typeof a !== "object" || typeof b !== "object") return false;
   const left = a as Record<string, unknown>, right = b as Record<string, unknown>;
-  return Object.keys(left).length === Object.keys(right).length && Object.keys(left).every(key => left[key] === right[key]);
+  const keys = Object.keys(left);
+  return keys.length === Object.keys(right).length && keys.every(key => left[key] === right[key]);
 }
 export function snapshot(db: SqlDatabase): Snapshot {
   return Object.fromEntries(tables.map(table => [table, (db.prepare(`SELECT * FROM ${table}`).all() as Row[])
@@ -22,14 +23,21 @@ export function snapshot(db: SqlDatabase): Snapshot {
     .map(entry => entry.row)])) as Snapshot;
 }
 export function changesBetween(before: Snapshot, after: Snapshot): Change[] {
-  return tables.flatMap(table => {
+  const changes: Change[] = [];
+  for (const table of tables) {
+    if (before[table] === after[table]) continue;
     const old = new Map(before[table].map(row => [rowKey(table, row), row]));
     const next = new Map(after[table].map(row => [rowKey(table, row), row]));
-    return [...new Set([...old.keys(), ...next.keys()])].flatMap(key => {
-      const a = old.get(key) ?? null, b = next.get(key) ?? null;
-      return equal(a, b) ? [] : [{ table, key, before: a, after: b }];
-    });
-  });
+    // Keep the original order: updates/deletions in baseline order, then additions.
+    for (const [key, row] of old) {
+      const value = next.get(key) ?? null;
+      if (!equal(row, value)) changes.push({ table, key, before: row, after: value });
+    }
+    for (const [key, row] of next) {
+      if (!old.has(key)) changes.push({ table, key, before: null, after: row });
+    }
+  }
+  return changes;
 }
 export class SyncConflict extends Error {
   statusCode = 409;
@@ -229,7 +237,11 @@ export function replaceSnapshot(db: SqlDatabase, data: Snapshot, clearHistory = 
     for (const table of tables) {
       const columns = db.prepare(`PRAGMA table_info(${table})`).all().map(row => String(row.name));
       const insert = db.prepare(`INSERT INTO ${table} (${columns.join(",")}) VALUES (${columns.map(() => "?").join(",")})`);
-      for (const row of data[table]) insert.run(...columns.map(column => row[column] as SqlValue));
+      function* values() {
+        for (const row of data[table]) yield columns.map(column => row[column] as SqlValue);
+      }
+      if (insert.runMany) insert.runMany(values());
+      else for (const row of values()) insert.run(...row);
     }
     if (db.prepare("PRAGMA foreign_key_check").all().length) throw new Error("数据关联冲突（目标可能已删除），请先处理同步冲突。");
     validateTrees(data);

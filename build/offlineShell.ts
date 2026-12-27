@@ -17,7 +17,8 @@ export function offlineAssets(bundle: OutputBundle): { shell: string[]; assets: 
     if (entry.type === "chunk") entry.imports.forEach(visit);
   };
   for (const [name, entry] of Object.entries(bundle)) {
-    if ((entry.type === "chunk" && entry.isEntry) || /\.(css|wasm)$/.test(name)) visit(name);
+    // Opening the editor for the first time must also work offline.
+    if ((entry.type === "chunk" && (entry.isEntry || entry.name === "KnowledgeEditor")) || /\.(css|wasm)$/.test(name)) visit(name);
   }
   return {
     shell: [...shell],

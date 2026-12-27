@@ -46,6 +46,12 @@ export async function decodeEnvelope(envelope: SyncEnvelope, base: Snapshot | un
       !Array.isArray(envelope.changes) || await digest(canonicalSnapshot(base)) !== revision) {
     throw new Error("Invalid sync delta baseline");
   }
+  if (!envelope.changes.length) {
+    // The verified base is also the result. Check both revision claims without
+    // serializing, hashing and copying the same snapshot a second time.
+    if (envelope.revision !== revision) throw new Error("Invalid sync delta checksum");
+    return { version: 1, revision, data: base };
+  }
   const data = applyExactDelta(base, envelope.changes);
   if (await digest(canonicalSnapshot(data)) !== envelope.revision) throw new Error("Invalid sync delta checksum");
   return { version: 1, revision: envelope.revision, data };
@@ -76,7 +82,7 @@ export class RevisionWindow {
     }
     // Also clear older bases after a hard delete observed on a full pull.
     const latest = [...this.entries.values()].at(-1);
-    if (latest && changesBetween(latest.data, full.data).some(change => change.after === null)) {
+    if (latest && latest !== this.entries.get(full.revision) && changesBetween(latest.data, full.data).some(change => change.after === null)) {
       this.clear();
       if (result.version === 2 && result.changes.length) result = full;
     }

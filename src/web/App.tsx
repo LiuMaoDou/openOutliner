@@ -71,7 +71,7 @@ import {
 
 import type { UpdateNodeInput } from "../backend/domain/types"
 import { draftPatch, type DraftField } from "./editorDrafts"
-import { KnowledgeEditor } from "./KnowledgeEditor"
+import "./knowledge.css"
 import { clampPanelWidth, readStoredPanelWidth, storePanelWidth } from "./panelWidth"
 import { NodeRow } from "./NodeRow";
 import { OverdueTasks, NodeNotes, TagResultRow, RecycleBinRow, SystemTagGroupRow, SystemTaggedNodeRow,
@@ -85,6 +85,10 @@ export { clampPanelWidth } from "./panelWidth"
 export * from "./outlineInteraction";
 export * from "./markdownEditing";
 export { buildSystemTagRows, type SystemTagRow } from "./OutlinePanels";
+
+const KnowledgeEditor = React.lazy(async () => ({
+  default: (await import("./KnowledgeEditor")).KnowledgeEditor
+}));
 
 /** Compute depth in O(depth) by walking the parent chain. */
 function getNodeDepth(state: FlatTreeState, id: string): number {
@@ -466,10 +470,13 @@ export function App() {
   }, [setNodeSelection]);
 
   const loadWorkspaces = useCallback(async () => {
-    const folders = await apiGet<WorkspaceFolder[]>("/api/workspace-folders");
+    const [folders, existing] = await Promise.all([
+      apiGet<WorkspaceFolder[]>("/api/workspace-folders"),
+      apiGet<Workspace[]>("/api/workspaces")
+    ]);
     const next = folders.length
       ? await apiPost<Workspace[]>("/api/workspaces/merge-folders", {})
-      : await apiGet<Workspace[]>("/api/workspaces");
+      : existing;
     const currentId = workspaceIdRef.current;
     const nextId = currentId === SYSTEM_CALENDAR_WORKSPACE_ID
       || currentId === SYSTEM_TAGS_WORKSPACE_ID
@@ -798,9 +805,11 @@ export function App() {
   }, [workspaces]);
   const isSearching = search.trim().length > 0;
   const isTagFiltering = activeTagFilter.length > 0;
-  const filteredNodes = useMemo(() => isSearching && flatState
-    ? searchNodeIds(flatState, search)
-    : visibleIds, [isSearching, flatState, search, visibleIds]);
+  // Release normalized notes (including any embedded image data) when search ends.
+  const searchCache = useMemo(() => isSearching ? new WeakMap<FlatNodeData, string>() : undefined, [isSearching]);
+  const filteredNodes = useMemo(() => searchCache && flatState
+    ? searchNodeIds(flatState, search, searchCache)
+    : visibleIds, [searchCache, flatState, search, visibleIds]);
   const selectedOutlines = selectedNodeIds.size > 1 && flatState
     ? filteredNodes.flatMap(id => selectedNodeIds.has(id) && flatState.nodes[id] ? [flatState.nodes[id]] : [])
     : [];
@@ -2542,13 +2551,17 @@ export function App() {
         >
           <PanelLeft size={18} />
         </button>
-        {knowledgeEditor && <KnowledgeEditor
-          key={knowledgeEditor.id}
-          nodeId={knowledgeEditor.id}
-          storedTitle={knowledgeEditor.title}
-          knowledge={knowledgeEditor.answer}
-          onClose={() => setKnowledgeEditor(null)}
-        />}
+        {knowledgeEditor && (
+          <React.Suspense fallback={<div role="status">正在加载知识编辑器…</div>}>
+            <KnowledgeEditor
+              key={knowledgeEditor.id}
+              nodeId={knowledgeEditor.id}
+              storedTitle={knowledgeEditor.title}
+              knowledge={knowledgeEditor.answer}
+              onClose={() => setKnowledgeEditor(null)}
+            />
+          </React.Suspense>
+        )}
         {isMarkdownHelpOpen && (
           <div className="modalBackdrop" role="presentation" onClick={() => setIsMarkdownHelpOpen(false)}>
             <div

@@ -1,26 +1,35 @@
 import { describe, expect, it } from "vitest";
-import initSqlJs, { type Database, type SqlValue as BrowserValue } from "sql.js";
-import type { SqlDatabase, SqlValue } from "../src/backend/shared/sql.js";
+import initSqlJs, { type Database } from "sql.js";
+import { sqlJsAdapter as adapter } from "../src/web/sqlJsAdapter.js";
 import { migrate, SCHEMA_VERSION } from "../src/backend/shared/schema.js";
-import { snapshot } from "../src/backend/shared/sync.js";
+import { replaceSnapshot, snapshot } from "../src/backend/shared/sync.js";
 import { upgradeStoredState } from "../src/backend/shared/storedState.js";
 
-function adapter(db: Database): SqlDatabase {
-  return { exec: sql => db.run(sql), prepare: sql => {
-    const query = (...values: SqlValue[]) => {
-      const statement = db.prepare(sql);
-      try {
-        statement.bind(values as BrowserValue[]);
-        const rows: Record<string, unknown>[] = [];
-        while (statement.step()) rows.push(statement.getAsObject());
-        return rows;
-      } finally { statement.free(); }
-    };
-    return { all: query, get: (...values) => query(...values)[0], run: query };
-  } };
-}
-
 describe("migration using the browser's actual sql.js engine", () => {
+  it("reuses one insert per table and rolls back a broken batch without losing the previous rows", async () => {
+    const SQL = await initSqlJs();
+    const db = new SQL.Database();
+    try {
+      const sql = adapter(db);
+      migrate(sql);
+      sql.exec(`INSERT INTO workspaces (id,name,root_node_id,created_at,updated_at) VALUES ('w','Notes','r','a','b');
+        INSERT INTO nodes (id,workspace_id,parent_id,title,created_at,updated_at) VALUES
+        ('r','w',NULL,'Root','a','b'), ('1','w','r','中文','a','b'), ('2','w','r','Last','a','b');`);
+      const before = snapshot(sql);
+      sql.exec("DELETE FROM nodes");
+      replaceSnapshot(sql, before);
+      expect(snapshot(sql)).toEqual(before);
+      const invalid = { ...before, nodes: [...before.nodes, before.nodes[0]] };
+      expect(() => replaceSnapshot(sql, invalid)).toThrow();
+      expect(snapshot(sql)).toEqual(before);
+      db.export();
+      const query = sql.prepare("SELECT title, parent_id FROM nodes WHERE id=?");
+      expect(query.get("r")).toEqual({ title: "Root", parent_id: null });
+      expect(query.get("1")).toEqual({ title: "中文", parent_id: "r" });
+      expect(query.get("missing")).toBeUndefined();
+    } finally { db.close(); }
+  });
+
   it("upgrades persisted old bytes, aligns the baseline, and survives a reopen", async () => {
     const SQL = await initSqlJs();
     const db = new SQL.Database();

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { computeVisibleIds, fromNestedTree, getSiblingIndex, isDescendant, moveNode, removeNodes, searchNodeIds, selectedNodeText } from "../src/web/flatTree.js";
+import { computeVisibleIds, fromNestedTree, getSiblingIndex, isDescendant, moveNode, removeNodes, searchNodeIds, selectedNodeText, updateNode } from "../src/web/flatTree.js";
 import type { OutlineTreeNode } from "../src/web/api.js";
 import { getDueReminderCutoff, getDueReminderNodes } from "../src/web/dueTasks.js";
 
@@ -58,6 +58,19 @@ describe("due reminders", () => {
 });
 
 describe("outline search", () => {
+  it("keeps cached search results current when a note changes or is removed", () => {
+    const { state } = fromNestedTree(node("root", "Workspace", [
+      node("a", "First", [], { knowledge: "Original answer" }), node("b", "Second")
+    ]));
+    const cache = new WeakMap();
+    expect(searchNodeIds(state, "original", cache)).toEqual(["a"]);
+    expect(searchNodeIds(state, "ORIGINAL ANSWER", cache)).toEqual(["a"]);
+    const edited = updateNode(state, "a", { knowledge: "Second answer" });
+    expect(searchNodeIds(edited, "original", cache)).toEqual([]);
+    expect(searchNodeIds(edited, "second", cache)).toEqual(["a", "b"]);
+    expect(searchNodeIds(removeNodes(edited, ["a"]), "second", cache)).toEqual(["b"]);
+  });
+
   it("finds nested titles and notes inside collapsed branches without expanding them", () => {
     const { state } = fromNestedTree(node("root", "Workspace", [
       node("parent", "Parent", [

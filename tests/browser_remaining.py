@@ -23,6 +23,33 @@ def switch(page, workspace, first):
     row(page, first).locator('.nodeTitlePreview').wait_for(state='visible')
 
 
+def offline_editor_check(browser, base, workspace, node):
+    with browser.new_context(viewport={'width': 1440, 'height': 950}) as context:
+        page = context.new_page()
+        page.goto(base)
+        page.locator('.nodeRow').first.wait_for()
+        page.evaluate('navigator.serviceWorker.ready')
+        page.wait_for_function('navigator.serviceWorker.controller !== null')
+        page.evaluate("navigator.locks.request('openoutliner-sync', () => {})")
+        # The worker has cached the editor, but the page hasn't executed it.
+        assert not page.evaluate("performance.getEntriesByType('resource').some(e => e.name.includes('/KnowledgeEditor-'))")
+        page.evaluate("""() => {
+          const get = IDBObjectStore.prototype.get
+          window.stateReads = 0
+          IDBObjectStore.prototype.get = function(key) {
+            if (key === 'current') window.stateReads++
+            return get.call(this, key)
+          }
+        }""")
+        switch(page, workspace, node)
+        assert page.evaluate('window.stateReads') == 1
+        context.set_offline(True)
+        row(page, node).locator('.nodeTitlePreview').click(button='right')
+        page.get_by_role('menuitem', name='Add Knowledge').click()
+        editor = page.get_by_role('dialog', name='知识编辑器')
+        expect(editor.get_by_role('textbox', name='内容')).to_be_editable()
+
+
 def mobile_touch_check(browser, base):
     workspace = request(base, '/api/workspaces')[0]
     for index in range(24):
@@ -639,6 +666,8 @@ def run():
                                 raise
                             finally:
                                 context.tracing.stop(path=str(ARTIFACTS/f'remaining-{theme}-trace.zip'));context.close()
+                        offline_editor_check(browser, base, b, other)
+                        print('PASS one local read for workspace switch and first knowledge edit offline', flush=True)
                         original=(ROOT/'dist/web/sw.js').read_text()
                         update_check(browser,base,original)
                         print('PASS actual service worker: multi-client activation refused; single-client explicit update reloads safely',flush=True)

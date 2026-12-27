@@ -89,7 +89,7 @@ export function selectedNodeText(state: FlatTreeState, selectedIds: Iterable<str
 }
 
 /** Search the entire outline in document order, including collapsed branches. */
-export function searchNodeIds(state: FlatTreeState, query: string): string[] {
+export function searchNodeIds(state: FlatTreeState, query: string, cache?: WeakMap<FlatNodeData, string>): string[] {
   const normalized = query.trim().toLowerCase();
   if (!normalized) return computeVisibleIds(state);
   const ids: string[] = [];
@@ -98,7 +98,15 @@ export function searchNodeIds(state: FlatTreeState, query: string): string[] {
     const id = stack.pop()!;
     const node = state.nodes[id];
     if (!node) continue;
-    if (id !== state.rootId && `${node.title}\n${node.body}\n${node.knowledge ?? ""}`.toLowerCase().includes(normalized)) ids.push(id);
+    if (id !== state.rootId) {
+      // Immutable edits replace the node, so a changed note cannot hit its old entry.
+      let text = cache?.get(node);
+      if (text === undefined) {
+        text = `${node.title}\n${node.body}\n${node.knowledge ?? ""}`.toLowerCase();
+        cache?.set(node, text);
+      }
+      if (text.includes(normalized)) ids.push(id);
+    }
     for (let index = node.childIds.length - 1; index >= 0; index -= 1) stack.push(node.childIds[index]);
   }
   return ids;

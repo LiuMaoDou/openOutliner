@@ -4,7 +4,7 @@ import { DIRECT_SYNC_BYTES, MAX_STAGED_SYNC_BYTES, MAX_SYNC_CHANGES, SYNC_CHUNK_
 import { exportNativeArchive, parseNativeArchive, restoreNativeArchive } from "../backend/importExport/nativeArchive.js";
 import { activateStore, activeKey, commitsKey, defaultStore, diagnose, openStore, readRecords, selectedStore, StorageFailure, transaction } from "./storageHealth";
 import { checkLocal, openLocal } from "./localDatabase";
-import { migrate, SCHEMA_VERSION } from "../backend/shared/schema.js";
+import { SCHEMA_VERSION } from "../backend/shared/schema.js";
 import { needsStoredUpgrade, upgradeStoredState } from "../backend/shared/storedState.js";
 import { OutlinerService, NotFoundError } from "../backend/services/outliner.js";
 import { CreationJournal, parseCreationBackup, replayCreation, type CreationIntent } from "./creationJournal";
@@ -199,6 +199,8 @@ export async function flushNodeDraft(nodeId: string, field: DraftField): Promise
       draftSaveErrors.delete(key);
       if (!draftSaveErrors.size && !journal.hasVolatileDrafts()) { journalError = undefined; report({ localSaveError: undefined }); }
       window.dispatchEvent(new CustomEvent("outliner-draft-saved", { detail: { nodeId, field, value: draft.value } }));
+      // History and reminders can now read the same committed database.
+      if (didSave) changed();
     } finally { db.close(); }
   }).catch(error => {
     window.dispatchEvent(new CustomEvent("outliner-draft-error", { detail: { nodeId, field, error } }))
@@ -210,7 +212,7 @@ export async function flushNodeDraft(nodeId: string, field: DraftField): Promise
     throw error;
   });
   updateDraftStatus();
-  if (didSave) { changed(); await refreshStatus(); schedule(); }
+  if (didSave) { await refreshStatus(); schedule(); }
 }
 export async function flushAllNodeDrafts() {
   if (!journal) return;
@@ -292,6 +294,11 @@ channel?.addEventListener("message", () => {
   void refreshStatus().catch(error => report({ localSaveError: diagnose(error).advice }));
 });
 let cloudReachable: boolean | undefined;
+function publishLocalStatus(state: Saved, local: Snapshot) {
+  const count = changesBetween(state.base, local).length;
+  updateDraftStatus();
+  report({ ready: true, detached: state.detached, pending: count, conflict: state.conflict?.conflicts, text: state.detached ? "本机恢复副本 · 已暂停同步" : state.conflict ? "同步冲突 · 本机修改已保留" : status.draftConflicts?.length ? "编辑冲突 · 两份内容已保留" : status.drafts ? "编辑草稿已保留 · 等待写入本机数据库" : count ? `已保存到本机 · ${count} 条待同步` : !(cloudReachable ?? navigator.onLine) ? "离线 · 数据已保存在本机" : status.error ? "已保存到本机 · 等待连接云端" : "已同步" });
+}
 async function refreshStatus(check = false) {
   await locked(async () => {
     const state = await read();
@@ -307,9 +314,7 @@ async function refreshStatus(check = false) {
         }
         rememberStore();
       }
-      const count = changesBetween(state.base, local).length;
-      updateDraftStatus();
-      report({ ready: true, detached: state.detached, pending: count, conflict: state.conflict?.conflicts, text: state.detached ? "本机恢复副本 · 已暂停同步" : state.conflict ? "同步冲突 · 本机修改已保留" : status.draftConflicts?.length ? "编辑冲突 · 两份内容已保留" : status.drafts ? "编辑草稿已保留 · 等待写入本机数据库" : count ? `已保存到本机 · ${count} 条待同步` : !(cloudReachable ?? navigator.onLine) ? "离线 · 数据已保存在本机" : status.error ? "已保存到本机 · 等待连接云端" : "已同步" });
+      publishLocalStatus(state, local);
     } finally { db.close(); }
   });
 }
@@ -354,30 +359,65 @@ async function stagedSync(blob: Blob, query: string): Promise<Response> {
     }
   }
 }
+// Share one locked snapshot only among reads issued together (e.g. tree,
+// tags and undo history). Never keep a database open across turns or writes.
+interface LocalRead {
+  run: (service: OutlinerService) => void;
+  reject: (error: unknown) => void;
+}
+let pendingReads: LocalRead[] | undefined;
+function localRead<T>(path: string): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    const request: LocalRead = {
+      run: service => resolve(dispatch(service, "GET", path)),
+      reject
+    };
+    if (pendingReads) {
+      pendingReads.push(request);
+      return;
+    }
+    const batch: LocalRead[] = [request];
+    pendingReads = batch;
+    queueMicrotask(() => { if (pendingReads === batch) pendingReads = undefined; });
+    void locked(async () => {
+      const state = await read();
+      if (!state) throw new Error("首次使用需要联网并登录，完成数据下载后即可离线编辑。");
+      const { db, sql } = await openLocal(state.bytes);
+      try {
+        const service = new OutlinerService(sql);
+        for (const item of batch) {
+          try { item.run(service); }
+          catch (error) { item.reject(error); }
+        }
+      } finally { db.close(); }
+    }).catch(error => { for (const item of batch) item.reject(error); });
+  });
+}
+
 let pendingLocalWrites = 0;
 export async function localRequest<T>(path: string, method = "GET", body?: unknown): Promise<T> {
-  const writing = method !== "GET";
-  if (writing) pendingLocalWrites += 1;
+  if (method === "GET") return localRead<T>(path);
+  pendingReads = undefined;
+  pendingLocalWrites += 1;
   try {
-    if (method !== "GET") await flushAllNodeDrafts();
+    await flushAllNodeDrafts();
     const result = await locked(async () => {
       const state = await read();
       if (!state) throw new Error("首次使用需要联网并登录，完成数据下载后即可离线编辑。");
       const { db, sql } = await openLocal(state.bytes);
       try {
         const result = dispatch(new OutlinerService(sql), method, path, body);
-        if (method !== "GET") {
-          state.bytes = db.export();
-          await save(state); // Resolve only after the IndexedDB transaction commits.
-          changed();
-        }
+        state.bytes = db.export();
+        await save(state); // Resolve only after the IndexedDB transaction commits.
+        changed();
         return result as T;
       } finally { db.close(); }
     });
-    if (method !== "GET") { await refreshStatus(); schedule(); }
+    await refreshStatus();
+    schedule();
     return result;
   } finally {
-    if (writing) pendingLocalWrites -= 1;
+    pendingLocalWrites -= 1;
   }
 }
 let timer: ReturnType<typeof setTimeout> | undefined;
@@ -428,12 +468,19 @@ export async function synchronize(): Promise<void> {
         if (full.version !== 1) throw new Error("同步协议不兼容，本机数据已保留。");
         remote = full;
       }
+      // Only a verified empty delta reuses the exact baseline object. Nothing
+      // needs merging. Re-read status to include edits made during the fetch.
+      if (sent && !changes.length && remote.data === sent.state.base) {
+        report({ needsLogin: false, error: undefined });
+        await refreshStatus();
+        return;
+      }
       let remoteChanged = false;
-      await locked(async () => {
+      const firstLoad = !status.ready;
+      const applied = await locked(async () => {
         const state = await read();
         const { db, sql } = await openLocal(state?.bytes);
         try {
-          if (!state) migrate(sql);
           const current = state ? snapshot(sql) : undefined;
           let merged = remote.data;
           // Edits made while the network request was in flight remain pending.
@@ -460,15 +507,25 @@ export async function synchronize(): Promise<void> {
             if (current) applySnapshotChanges(sql, current, merged);
             else replaceSnapshot(sql, merged);
           }
+          let committed: Saved;
           if (!state || remoteChanged || changes.length || state.revision !== remote.revision) {
-            await save({ bytes: db.export(), base: remote.data, revision: remote.revision, backups, schemaVersion: SCHEMA_VERSION });
+            committed = { bytes: db.export(), base: remote.data, revision: remote.revision, backups, schemaVersion: SCHEMA_VERSION };
+            await save(committed);
+          } else {
+            committed = state;
           }
-          report({ ready: true, needsLogin: false, error: undefined });
+          // The lock still covers this snapshot. Only rescan SQLite if its rows changed.
+          report({ needsLogin: false, error: undefined });
+          publishLocalStatus(committed, current && !remoteChanged ? current : snapshot(sql));
+          return true;
         } finally { db.close(); }
       });
-      await refreshStatus();
-      if (remoteChanged) changed();
-      if (remoteChanged) window.dispatchEvent(new Event("outliner-sync"));
+      if (!applied) await refreshStatus();
+      if (remoteChanged) {
+        channel?.postMessage("changed");
+        // The first mount already fetches the initial workspace and reminders.
+        if (!firstLoad) window.dispatchEvent(new Event("outliner-sync"));
+      }
     } catch (error) {
       if (status.ready && (error instanceof StorageFailure || error instanceof DOMException && error.name === "InvalidStateError")) {
         report({ localSaveError: diagnose(error).advice, text: "本机数据访问失败" });

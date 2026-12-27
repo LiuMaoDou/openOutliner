@@ -5,5 +5,6 @@ export interface SqlDatabase {
     all(...values: SqlValue[]): Record<string, unknown>[];
     get(...values: SqlValue[]): Record<string, unknown> | undefined;
     run(...values: SqlValue[]): unknown;
+    runMany?(rows: Iterable<SqlValue[]>): void;
   };
 }

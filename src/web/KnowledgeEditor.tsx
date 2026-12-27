@@ -7,7 +7,6 @@ import { beginNodeEdit, endNodeEdit, flushNodeDraft, readNodeDraft, stageNodeDra
 import { prepareImage } from "./knowledgeImages"
 import { createKnowledgeRichText } from "./knowledgeRichText"
 import { clampPanelWidth, readStoredPanelWidth, storePanelWidth } from "./panelWidth"
-import "./knowledge.css"
 
 const widthKey = "openoutliner.knowledge-editor-width"
 const defaultWidth = 760
