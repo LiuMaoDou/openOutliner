@@ -41,7 +41,10 @@ export function applyExactDelta(base: Snapshot, changes: Change[]): Snapshot {
 /** Verify both ends before allowing a delta to become a local sync baseline. */
 export async function decodeEnvelope(envelope: SyncEnvelope, base: Snapshot | undefined, revision: string | undefined,
   digest: (data: string) => Promise<string>): Promise<FullEnvelope> {
-  if (envelope.version === 1) return envelope;
+  if (envelope.version === 1) {
+    if (await digest(canonicalSnapshot(envelope.data)) !== envelope.revision) throw new Error("Invalid sync snapshot checksum")
+    return envelope
+  }
   if (envelope.version !== 2 || !base || !revision || envelope.baseRevision !== revision ||
       !Array.isArray(envelope.changes) || await digest(canonicalSnapshot(base)) !== revision) {
     throw new Error("Invalid sync delta baseline");

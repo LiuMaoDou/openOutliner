@@ -5,7 +5,67 @@ export const tables = ["workspace_folders", "workspaces", "nodes", "tags", "node
 export type Table = typeof tables[number];
 export type Row = Record<string, string | number | null>;
 export type Snapshot = Record<Table, Row[]>;
-export interface Change { table: Table; key: string; before: Row | null; after: Row | null }
+export interface Change { table: Table; key: string; before: Row | null; after: Row | null; metadataBefore?: Row[] }
+
+export function restoreKey(table: Table, row: Row) {
+  return JSON.stringify([table, row.id, row.created_at])
+}
+
+export function restorationKeys(before: Snapshot, target: Snapshot) {
+  return changesBetween(before, target).flatMap(({ table, before, after }) =>
+    (table === "nodes" || table === "workspaces") && !before && after ? [restoreKey(table, after)] : [])
+}
+
+function removesNode(change: Change) {
+  return change.table === "nodes" && change.before &&
+    (!change.after || change.before.deleted_at === null && change.after.deleted_at !== null)
+}
+
+function metadataByNode(data: Snapshot) {
+  const grouped = new Map<Row["id"], Row[]>()
+  for (const table of ["node_tags", "field_values"] as const) {
+    for (const row of data[table]) {
+      const rows = grouped.get(row.node_id) ?? []
+      rows.push(row)
+      grouped.set(row.node_id, rows)
+    }
+  }
+  return grouped
+}
+
+function sameMetadata(left: Row[], right: Row[]) {
+  if (left.length !== right.length) return false
+  const key = (row: Row) => JSON.stringify([row.tag_id, row.field_id])
+  const indexed = new Map(right.map(row => [key(row), row]))
+  return left.every(row => equal(row, indexed.get(key(row))))
+}
+
+function guardDeletions(current: Snapshot, changes: readonly Change[]) {
+  if (!changes.some(c => removesNode(c) || c.table === "node_tags" || c.table === "field_values")) return
+  const nodes = new Map(current.nodes.map(row => [row.id, row]))
+  const metadata = metadataByNode(current)
+  const restoredOrPurged = new Set<Row["id"]>()
+  for (const change of changes) {
+    if (change.table !== "nodes" || !change.before) continue
+    const id = change.before.id
+    if (!change.after || change.before.deleted_at !== null && change.after.deleted_at === null) restoredOrPurged.add(id)
+    const remote = nodes.get(id)
+    if (remote && removesNode(change) && !sameMetadata(change.metadataBefore ?? [], metadata.get(id) ?? [])) {
+      throw new SyncConflict(current, [`节点「${remote.title}」的标签或字段已更改，请核对后再删除。`])
+    }
+  }
+  for (const change of changes) {
+    if (change.table !== "node_tags" && change.table !== "field_values") continue
+    const id = (change.after ?? change.before)?.node_id
+    if (id === undefined) continue
+    const node = nodes.get(id)
+    if (!node || node.deleted_at === null || restoredOrPurged.has(id)) continue
+    const relation = metadata.get(id)?.find(row => rowKey(change.table, row) === change.key)
+    if (!equal(relation ?? null, change.after)) {
+      throw new SyncConflict(current, [`节点「${node.title}」已在回收站，请核对标签和字段修改。`])
+    }
+  }
+}
 export function rowKey(table: Table, row: Row): string {
   return JSON.stringify(table === "node_tags" ? [row.node_id, row.tag_id] : table === "field_values" ? [row.node_id, row.field_id] : [row.id]);
 }
@@ -55,6 +115,13 @@ export function changesBetween(before: Snapshot, after: Snapshot): Change[] {
     }
     for (const [key, row] of next) {
       if (!old.has(key)) changes.push({ table, key, before: null, after: row });
+    }
+  }
+  // Tag and field writes can leave the node row completely unchanged.
+  if (changes.some(removesNode)) {
+    const metadata = metadataByNode(before)
+    for (const change of changes) {
+      if (removesNode(change)) change.metadataBefore = metadata.get(change.before!.id) ?? []
     }
   }
   return changes;
@@ -175,6 +242,7 @@ function normalizeInsertedSiblings(nodes: Row[], parents: Set<string>): void {
 // Merge different fields independently; never silently overwrite the same field.
 export function mergeChanges(current: Snapshot, incoming: readonly Change[], acknowledged: readonly Change[] = []): Snapshot {
   const changes = coalesceMetadataChanges(current, incoming, acknowledged);
+  guardDeletions(current, changes)
   const result = structuredClone(current);
   const insertedParents = new Set<string>();
   const replayedInsertions = new Map<string, number[]>();
@@ -215,6 +283,8 @@ export function mergeChanges(current: Snapshot, incoming: readonly Change[], ack
         continue
       }
       if (change.table === "nodes") {
+        if (change.before?.deleted_at === null && remote.deleted_at !== null && change.after.deleted_at !== null &&
+            equalExceptPositionAndTimestamp(remote, { ...change.after, deleted_at: remote.deleted_at })) continue
         const parent = activeParent(change.after), beforeParent = activeParent(change.before);
         const replayed = parent === undefined ? undefined : replayedInsertions.get(parent);
         // A retry may have stale positions after the server made simultaneous inserts contiguous.

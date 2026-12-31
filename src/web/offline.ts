@@ -10,7 +10,7 @@ import { needsStoredUpgrade, upgradeStoredState } from "../backend/shared/stored
 import { OutlinerService, NotFoundError } from "../backend/services/outliner.js";
 import { CreationJournal, parseCreationBackup, replayCreation, type CreationIntent } from "./creationJournal";
 import { dispatch } from "../backend/shared/dispatch.js";
-import { changesBetween, replaceSnapshot, snapshot, validateTrees, type Snapshot } from "../backend/shared/sync.js";
+import { changesBetween, replaceSnapshot, restorationKeys, snapshot, validateTrees, type Change, type Snapshot } from "../backend/shared/sync.js";
 import { DraftJournal, draftPatch, parseDraftBackup, type DraftField, type EditorDraft } from "./editorDrafts";
 import { backupBeforeSync, removedSystemWorkspaceNames, type SnapshotBackup } from "../backend/shared/syncSafety.js"
 
@@ -18,8 +18,8 @@ import { appendCopies, readCopies, readCopy, type ConflictCopy } from "./conflic
 import { checkReview, resolveFields, type Review, type Side } from "./conflictReview"
 import { deletionPlan, restoreSelected, verifiedMerge, type DeletionLog } from "./deletionReview"
 interface Conflict { removal?: boolean; current: Snapshot; conflicts: string[]; id?: string; canMerge?: boolean }
-interface Saved { detached?: boolean; bytes: Uint8Array; base: Snapshot; revision: string; conflict?: Conflict; backups: SnapshotBackup[]; schemaVersion?: number }
-import { canonicalSnapshot, type FullEnvelope, type SyncEnvelope } from "../backend/shared/syncProtocol.js";
+interface Saved { restoreKeys?: string[]; detached?: boolean; bytes: Uint8Array; base: Snapshot; revision: string; conflict?: Conflict; backups: SnapshotBackup[]; schemaVersion?: number }
+import { applyExactDelta, canonicalSnapshot, type FullEnvelope, type SyncEnvelope } from "../backend/shared/syncProtocol.js";
 import { waitForOutlineIdle } from "./scrollIdle"
 import { runDatabase } from "./databaseClient"
 import { digestSnapshot } from "./databaseTasks"
@@ -276,6 +276,7 @@ async function read(): Promise<Saved | undefined> {
   const { db, sql } = await openLocal(state.bytes);
   try {
     const upgraded = upgradeStoredState(state, sql, db.export());
+    upgraded.revision = await digestSnapshot(canonicalSnapshot(upgraded.base))
     checkLocal(sql);
     await transaction(storage, "readwrite", records => {
       const backupKey = `before-schema-${state.schemaVersion ?? 0}`;
@@ -306,10 +307,11 @@ async function saveUpdate(update: BlockUpdate) {
     savedLocally();
   } catch (error) { saveFailed(error); }
 }
-async function save(value: Saved, restoreId?: string, copies: SnapshotBackup[] = [], synced = false): Promise<void> {
+async function save(value: Saved, restoreId?: string, copies: SnapshotBackup[] = [], synced = false, finishBatch = false): Promise<void> {
   try {
     const db = await store();
     blockStore = await transaction(db, "readwrite", records => {
+      if (finishBatch) records.delete(batchKey)
       appendCopies(records, copies)
       const divided = putState(records, value, committedImages.get(value.bytes), synced);
       if (restoreId) records.put([...committedRestores, restoreId], commitsKey);
@@ -344,6 +346,13 @@ function publishLocalStatus(state: Pick<Saved, "detached" | "conflict">, count: 
   report({ ready: true, detached: state.detached, pending: count, conflict: state.conflict?.conflicts, conflictId: state.conflict?.id,
     canRecheckDeletions: !state.detached && canRecheckDeletions(state.conflict), text: state.detached ? "本机恢复副本 · 已暂停同步" : state.conflict ? "同步冲突 · 本机修改已保留" : status.draftConflicts?.length ? "编辑冲突 · 两份内容已保留" : status.drafts ? "编辑草稿已保留 · 等待写入本机数据库" : count ? `已保存到本机 · ${count} 条待同步` : !(cloudReachable ?? navigator.onLine) ? "离线 · 数据已保存在本机" : status.error ? "已保存到本机 · 等待连接云端" : "已同步" });
 }
+async function countPending(count: number) {
+  if (count) return count
+  return transaction(await store(), "readonly", records => {
+    const pending = records.count(batchKey)
+    return () => pending.result
+  })
+}
 async function refreshStatus(check = false) {
   await locked(async () => {
     if (!check && status.ready) {
@@ -351,7 +360,7 @@ async function refreshStatus(check = false) {
       const summary = await runDatabase("storedStatus", currentStore);
       if (summary) {
         acceptStoreRead(summary.commits);
-        publishLocalStatus({}, summary.pending);
+        publishLocalStatus({}, await countPending(summary.pending));
         return;
       }
     }
@@ -364,7 +373,7 @@ async function refreshStatus(check = false) {
       await captureConflict(state, current, conflicts)
     }
     if (check) rememberStore();
-    publishLocalStatus(state, pending);
+    publishLocalStatus(state, await countPending(pending));
   });
 }
 async function network(method: string, body?: unknown, revision?: string, incremental = true): Promise<Response> {
@@ -490,6 +499,54 @@ function deviceId() {
   } catch { return undefined }
 }
 
+const batchKey = "sync-pending-v1"
+interface Upload {
+  batchId: string
+  deviceId?: string
+  restoreKeys?: string[]
+  changes: Change[]
+}
+interface PendingBatch { revision: string; body: Upload; hash: string }
+
+// The sync lock serializes batches across tabs. Local edits hold only the
+// data lock and never change this immutable before/after journal.
+async function pendingBatch() {
+  return transaction(await store(), "readonly", records => {
+    const request = records.get(batchKey)
+    return () => request.result as PendingBatch | undefined
+  })
+}
+
+async function recordBatch(batch?: PendingBatch) {
+  await transaction(await store(), "readwrite", records => {
+    if (batch) records.put(batch, batchKey)
+    else records.delete(batchKey)
+    return () => undefined
+  })
+}
+
+async function settleBatch(batch: PendingBatch) {
+  const { batchId } = batch.body
+  if (!/^[0-9a-f-]{36}$/.test(batchId) || batch.hash !== await digestSnapshot(JSON.stringify(batch.body))) {
+    throw new Error("本机待同步记录校验失败，已保留原数据。")
+  }
+  const response = await fetch(`/api/sync/batches/${batchId}/settle`, {
+    method: "POST", cache: "no-store", signal: AbortSignal.timeout(12000)
+  })
+  if (response.status === 401) {
+    report({ needsLogin: true, text: "请登录以同步 · 本机数据保留" })
+    return
+  }
+  if (!response.ok) throw new Error("暂时无法核对上次上传，修改仍保存在本机。")
+  const receipt = await response.json()
+  if (receipt.batchId !== batchId || typeof receipt.applied !== "boolean" ||
+      receipt.hash !== (receipt.applied ? batch.hash : null) ||
+      (receipt.applied ? !/^[a-f0-9]{64}$/.test(receipt.revision) : receipt.revision !== null)) {
+    throw new Error("云端上传回执校验失败，本机修改已保留。")
+  }
+  return receipt.applied as boolean
+}
+
 function schedule() { clearTimeout(timer); timer = setTimeout(() => void synchronize("background"), 700); }
 let syncingHere = false;
 let reconnectQueued = false;
@@ -516,122 +573,170 @@ export async function synchronize(trigger: "background" | "reconnect" | "immedia
         await waitForOutlineIdle(240);
         if (status.failure || status.detached || starting) return;
       }
-      const sent = await locked(async () => {
-        if (status.ready) {
-          assertActive();
-          const prepared = await runDatabase("storedSync", currentStore);
-          if (prepared) {
-            acceptStoreRead(prepared.commits);
-            return { paused: false, ...prepared } as const;
-          }
-        }
-        const state = await read();
-        if (!state) return undefined;
-        if (state.detached || state.conflict) return { paused: true, conflict: !state.detached && state.conflict } as const;
-        const { changes, data } = await runDatabase("prepare", state.bytes, state.base);
-        return { paused: false, base: state.base, revision: state.revision, changes, data: data ?? state.base } as const;
-      });
-      if (sent?.paused) {
-        if (sent.conflict) await reconcileDeletions(sent.conflict, trigger === "background")
-        await refreshStatus()
-        return
-      }
-      // The browser can report offline while the sync endpoint is reachable.
-      const changes = sent?.changes ?? [];
-      if (changes.length > MAX_SYNC_CHANGES) throw new Error("待同步记录超过 100000 条，本机数据已保留。请先下载恢复备份。");
-      report({ text: "正在同步…", error: undefined });
-      assertActive();
-      const response = await network(changes.length ? "POST" : "GET", changes.length ? { changes, deviceId: deviceId() } : undefined, sent?.revision).catch(error => {
-        cloudReachable = false;
-        throw error;
-      });
-      cloudReachable = true;
-      if (response.status === 401) { report({ needsLogin: true, text: "请登录以同步 · 本机数据保留" }); return; }
-      if (response.status === 409) {
-        const conflict = await response.json() as Conflict;
-        await locked(async () => { const state = await read(); if (state) await captureConflict(state, conflict.current, conflict.conflicts, true); });
-        await refreshStatus(); changed(); return;
-      }
-      if (!response.ok) throw new Error(`云端暂不可用 (${response.status})，修改仍保存在本机。`);
-      const envelope = await response.json() as SyncEnvelope;
-      // Let a mobile fling finish before cloning the incoming tree or
-      // refreshing the UI. The data lock is free for edits during this wait.
-      if (sent && (changes.length || envelope.version === 1 || envelope.changes?.length)) {
-        await waitForOutlineIdle();
-      }
-      let decoded: FullEnvelope | null;
-      try {
-        decoded = envelope.version === 1 ? envelope
-          : await runDatabase("decode", envelope, sent?.base, sent?.revision, changes.length > 0);
-      } catch {
-        // A failed delta never modifies local data. The upload, if any, was
-        // already acknowledged; request an authoritative full snapshot.
-        const fallback = await network("GET", undefined, undefined, false);
-        if (!fallback.ok) throw new Error("增量同步校验失败，本机数据已保留。");
-        const full = await fallback.json() as SyncEnvelope;
-        if (full.version !== 1) throw new Error("同步协议不兼容，本机数据已保留。");
-        decoded = full;
-      }
-      if (!decoded) {
-        // A verified empty delta needs no merge. Include edits made in flight.
-        report({ needsLogin: false, error: undefined });
-        await refreshStatus();
-        return;
-      }
-      const remote = decoded;
-      let remoteChanged = false;
-      const firstLoad = !status.ready;
-      const applied = await locked(async () => {
-        const state = await read();
-        // Re-read under the lock and merge edits made during the network request.
-        const result = await runDatabase("apply", state?.bytes, remote.data, sent?.data, changes);
-        if (result.conflicts) {
-          if (!state) throw new Error(result.conflicts.join(" "));
-          await captureConflict(state, remote.data, result.conflicts, false, result.removal);
-          return state.conflict;
-        }
-        remoteChanged = !!result.bytes;
-        const bytes = result.bytes ?? state?.bytes;
-        if (!bytes) throw new Error("本机数据库内容缺失");
-        const backups = result.backup
-          ? backupBeforeSync(state?.backups ?? [], result.backup)
-          : state?.backups ?? [];
-        let committed = state;
-        if (!committed || remoteChanged || changes.length || committed.revision !== remote.revision) {
-          committed = { bytes, base: remote.data, revision: remote.revision, backups, schemaVersion: SCHEMA_VERSION };
-          await save(committed, undefined, [], result.pending === 0);
-        }
-        report({ needsLogin: false, error: undefined });
-        publishLocalStatus(committed, result.pending);
-        return true;
-      });
-      if (applied !== true) {
-        if (applied) await reconcileDeletions(applied, false)
-        await refreshStatus()
-      }
-      if (remoteChanged) {
-        channel?.postMessage("changed");
-        // The first mount already fetches the initial workspace and reminders.
-        if (!firstLoad) window.dispatchEvent(new Event("outliner-sync"));
+      for (let pass = 0; pass < 2; pass++) {
+        if (!await syncOnce()) break
       }
     } catch (error) {
-      if (status.ready && (error instanceof StorageFailure || error instanceof DOMException && error.name === "InvalidStateError")) {
-        report({ localSaveError: diagnose(error).advice, text: "本机数据访问失败" });
-        return;
-      }
-      if (!status.ready && error instanceof StorageFailure && error.stage !== "加载 SQLite 模块") {
-        startupFailed(error);
-        return;
-      }
-      await refreshStatus().catch(() => {});
-      report({ text: status.ready ? "暂未连接云端 · 本机保存可用" : "尚未完成首次同步", error: error instanceof TypeError ? "连接云端失败，将自动重试。" : error instanceof Error ? error.message : "连接失败，请重试" });
+      await handleSyncError(error)
     } finally {
-      syncingHere = false;
+      syncingHere = false
     }
   }).catch(error => {
-    if (queue) reconnectQueued = false;
-    throw error;
-  });
+    if (queue) reconnectQueued = false
+    throw error
+  })
+
+  async function syncOnce() {
+    const sent = await locked(async () => {
+      if (status.ready) {
+        assertActive();
+        const prepared = await runDatabase("storedSync", currentStore);
+        if (prepared) {
+          acceptStoreRead(prepared.commits);
+          return { paused: false, ...prepared } as const;
+        }
+      }
+      const state = await read();
+      if (!state) return undefined;
+      if (state.detached || state.conflict) return { paused: true, conflict: !state.detached && state.conflict } as const;
+      const { changes, data } = await runDatabase("prepare", state.bytes, state.base);
+      return { paused: false, base: state.base, revision: state.revision, restoreKeys: state.restoreKeys, changes, data: data ?? state.base } as const;
+    });
+    if (sent?.paused) {
+      if (sent.conflict) await reconcileDeletions(sent.conflict, trigger === "background")
+      await refreshStatus()
+      return
+    }
+    // The browser can report offline while the sync endpoint is reachable.
+    report({ text: "正在同步…", error: undefined })
+    assertActive()
+    let changes = sent?.changes ?? []
+    let original = sent?.data
+    let upload: Upload | undefined
+    let acknowledged = false
+    const previous = await pendingBatch()
+    if (previous) {
+      if (!sent || sent.revision !== previous.revision) throw new Error("待确认上传的基准已变更，已保留本机数据。")
+      const applied = await settleBatch(previous)
+      if (applied === undefined) return
+      if (applied) {
+        // Diff from what actually reached the server, even when a subsequent
+        // offline edit reverted a field all the way to its original value.
+        const base: Snapshot = sent.base instanceof Blob ? JSON.parse(await sent.base.text()) : sent.base
+        if (await digestSnapshot(canonicalSnapshot(base)) !== previous.revision) throw new Error("上传基准校验失败。")
+        acknowledged = true
+        changes = previous.body.changes
+        original = applyExactDelta(base, changes)
+      } else {
+        await recordBatch()
+      }
+    }
+    if (sent && changes.length && !acknowledged) {
+      if (changes.length > MAX_SYNC_CHANGES) throw new Error("待同步记录超过 100000 条，本机数据已保留。请先下载恢复备份。")
+      upload = { batchId: crypto.randomUUID(), changes, deviceId: deviceId(), restoreKeys: sent.restoreKeys }
+      await recordBatch({ revision: sent.revision, body: upload, hash: await digestSnapshot(JSON.stringify(upload)) })
+    }
+    const response = await network(upload ? "POST" : "GET", upload, sent?.revision).catch(error => {
+      cloudReachable = false;
+      throw error;
+    });
+    cloudReachable = true;
+    if (response.status === 401) { report({ needsLogin: true, text: "请登录以同步 · 本机数据保留" }); return; }
+    if (response.status === 409) {
+      const conflict = await response.json() as Conflict & { revision: string }
+      if (await digestSnapshot(canonicalSnapshot(conflict.current)) !== conflict.revision) {
+        throw new Error("冲突快照校验失败，本机数据已保留。")
+      }
+      await locked(async () => { const state = await read(); if (state) await captureConflict(state, conflict.current, conflict.conflicts, true, undefined, true); });
+      await refreshStatus(); changed(); return;
+    }
+    if (!response.ok) throw new Error(`云端暂不可用 (${response.status})，修改仍保存在本机。`);
+    if (upload && response.headers.get("X-Sync-Batch") !== upload.batchId) throw new Error("缺少上传回执，将自动核对。")
+    const envelope = await response.json() as SyncEnvelope;
+    // Let a mobile fling finish before cloning the incoming tree or
+    // refreshing the UI. The data lock is free for edits during this wait.
+    if (sent && (changes.length || envelope.version === 1 || envelope.changes?.length)) {
+      await waitForOutlineIdle();
+    }
+    let decoded: FullEnvelope | null;
+    try {
+      decoded = await runDatabase("decode", envelope, sent?.base, sent?.revision, changes.length > 0)
+    } catch {
+      if (envelope.version !== 2) throw new Error("云端快照校验失败，本机数据已保留。")
+      // A failed delta never modifies local data. The upload, if any, was
+      // already acknowledged; request an authoritative full snapshot.
+      const fallback = await network("GET", undefined, undefined, false);
+      if (!fallback.ok) throw new Error("增量同步校验失败，本机数据已保留。");
+      const full = await fallback.json() as SyncEnvelope;
+      if (full.version !== 1) throw new Error("同步协议不兼容，本机数据已保留。");
+      decoded = await runDatabase("decode", full, undefined, undefined, true)
+    }
+    if (!decoded) {
+      // A verified empty delta needs no merge. Include edits made in flight.
+      report({ needsLogin: false, error: undefined });
+      await refreshStatus();
+      return;
+    }
+    const remote = decoded;
+    let remoteChanged = false;
+    const firstLoad = !status.ready;
+    const applied = await locked(async () => {
+      const state = await read();
+      // Re-read under the lock and merge edits made during the network request.
+      const result = await runDatabase("apply", state?.bytes, remote.data, original, changes);
+      if (result.conflicts) {
+        if (!state) throw new Error(result.conflicts.join(" "));
+        if (changes.length && original) {
+          state.base = original instanceof Blob ? JSON.parse(await original.text()) : original
+          state.revision = await digestSnapshot(canonicalSnapshot(state.base))
+        }
+        await captureConflict(state, remote.data, result.conflicts, !result.removal, result.removal, true)
+        return state.conflict;
+      }
+      remoteChanged = !!result.bytes;
+      const bytes = result.bytes ?? state?.bytes;
+      if (!bytes) throw new Error("本机数据库内容缺失");
+      const backups = result.backup
+        ? backupBeforeSync(state?.backups ?? [], result.backup)
+        : state?.backups ?? [];
+      let committed = state;
+      if (!committed || remoteChanged || changes.length || committed.revision !== remote.revision) {
+        committed = { bytes, base: remote.data, revision: remote.revision, backups, schemaVersion: SCHEMA_VERSION };
+        if (result.pending && state?.restoreKeys) {
+          const allowed = new Set(state.restoreKeys)
+          committed.restoreKeys = restorationKeys(remote.data, (await runDatabase("prepare", bytes, remote.data)).data ?? remote.data)
+            .filter(key => allowed.has(key))
+        }
+        await save(committed, undefined, [], result.pending === 0, true)
+      }
+      report({ needsLogin: false, error: undefined });
+      publishLocalStatus(committed, result.pending);
+      return true;
+    });
+    if (applied !== true) {
+      if (applied) await reconcileDeletions(applied, false)
+      await refreshStatus()
+    }
+    if (remoteChanged) {
+      channel?.postMessage("changed");
+      // The first mount already fetches the initial workspace and reminders.
+      if (!firstLoad) window.dispatchEvent(new Event("outliner-sync"));
+    }
+    return applied === true && status.pending > 0
+  }
+
+  async function handleSyncError(error: unknown) {
+    if (status.ready && (error instanceof StorageFailure || error instanceof DOMException && error.name === "InvalidStateError")) {
+      report({ localSaveError: diagnose(error).advice, text: "本机数据访问失败" });
+      return;
+    }
+    if (!status.ready && error instanceof StorageFailure && error.stage !== "加载 SQLite 模块") {
+      startupFailed(error);
+      return;
+    }
+    await refreshStatus().catch(() => {});
+    report({ text: status.ready ? "暂未连接云端 · 本机保存可用" : "尚未完成首次同步", error: error instanceof TypeError ? "连接云端失败，将自动重试。" : error instanceof Error ? error.message : "连接失败，请重试" });
+  }
 }
 export async function enterRecovery() {
   if (status.ready || starting) return;
@@ -711,13 +816,13 @@ function keepPair(current: Snapshot, reasons: string[], archive: ReturnType<type
   return { id, copies }
 }
 
-async function captureConflict(state: Saved, current: Snapshot, conflicts: string[], canMerge = false, removal?: boolean) {
+async function captureConflict(state: Saved, current: Snapshot, conflicts: string[], canMerge = false, removal?: boolean, finishBatch = false) {
   if (state.conflict?.id) return
   const { db, sql } = await openLocal(state.bytes)
   try {
     const { id, copies } = keepPair(current, conflicts, exportNativeArchive(sql))
     state.conflict = { id, current, conflicts, canMerge, removal }
-    await save(state, undefined, copies)
+    await save(state, undefined, copies, false, finishBatch)
   } finally { db.close() }
 }
 
@@ -827,6 +932,8 @@ export async function resolveConflict(review: Review, choice: Side | ReadonlyMap
       state.detached = false;
       // The next delta must start at the reviewed snapshot, even when
       // choosing local content. A later cloud edit still goes through merge.
+      state.restoreKeys = choice === "local" || typeof choice !== "string" && "restore" in choice
+        ? restorationKeys(cloud, snapshot(sql)) : undefined
       state.base = cloud;
       state.revision = await digestSnapshot(canonicalSnapshot(cloud));
       state.conflict = undefined;
@@ -972,6 +1079,7 @@ export async function restoreRecovery(file: File, confirmRestore: (summary: stri
       // the current sync acknowledgement. Invalid attachments fail before writes.
       const imported = importVersions(sql, recovery, incoming);
       const now = new Date().toISOString();
+      state.restoreKeys = restorationKeys(state.base, incoming)
       restoreNativeArchive(sql, archive);
       state.backups.push(...imported.filter(copy => !copy.conflict), { date: now, data: previous.local, outlineHistory: previous.outlineHistory });
       state.bytes = db.export();
@@ -1024,6 +1132,7 @@ export async function restoreConflictItems(info: ConflictCopy["conflict"], picks
       const archive = exportNativeArchive(sql)
       const target = restoreSelected(copy.data, archive.local, picks)
       if (!changesBetween(archive.local, target).length) throw new Error("所选内容已存在，未覆盖当前版本。")
+      state.restoreKeys = [...new Set([...(state.restoreKeys ?? []), ...restorationKeys(archive.local, target)])]
       replaceSnapshot(sql, target)
       state.bytes = db.export()
       state.backups.push({ date: new Date().toISOString(), data: archive.local, outlineHistory: archive.outlineHistory })

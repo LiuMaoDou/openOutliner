@@ -273,7 +273,7 @@ export const databaseTasks = {
       : await databaseTasks.prepare(state.bytes, state.base)
     cleanPair = changes.length ? undefined : key
     const base = new Blob([serialized])
-    return { commits, revision: state.revision, changes, base, data: data ? new Blob([JSON.stringify(data)]) : base }
+    return { commits, revision: state.revision, restoreKeys: state.restoreKeys, changes, base, data: data ? new Blob([JSON.stringify(data)]) : base }
   },
   read(bytes: Uint8Array, paths: string[]) {
     return withDatabase(bytes, local => queryPaths(local, paths))
@@ -393,7 +393,7 @@ export const databaseTasks = {
       digest = await digestBytes(new Uint8Array(await input.arrayBuffer()))
       if (verifiedBase?.revision === revision && verifiedBase.digest === digest) return null
     }
-    const base = input && await unpack(input)
+    const base = envelope.version === 2 && input ? await unpack(input) : undefined
     const remote = await decodeEnvelope(envelope, base, revision, digestSnapshot)
     if (digest && revision && remote.data === base) verifiedBase = { revision, digest }
     // An empty response after an upload still needs to be applied. Only

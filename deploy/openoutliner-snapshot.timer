@@ -1,0 +1,10 @@
+[Unit]
+Description=Snapshot OpenOutliner every 15 minutes
+
+[Timer]
+OnCalendar=*-*-* *:00,15,30,45:00
+AccuracySec=15s
+Persistent=true
+
+[Install]
+WantedBy=timers.target

@@ -4,6 +4,13 @@ import type { SqlDatabase } from "../shared/sql.js"
 // deletion. Re-creating an ID invalidates even an old, identical receipt.
 export function installDeletionLog(db: SqlDatabase) {
   db.exec(`
+    CREATE TABLE IF NOT EXISTS sync_batches (
+      batch_id TEXT PRIMARY KEY,
+      request_hash TEXT,
+      revision TEXT,
+      recorded_at TEXT NOT NULL,
+      CHECK ((request_hash IS NULL) = (revision IS NULL))
+    );
     CREATE TABLE IF NOT EXISTS sync_deletions (
       object_type TEXT NOT NULL CHECK (object_type IN ('workspaces', 'nodes')),
       object_id TEXT NOT NULL,

@@ -1,0 +1,11 @@
+[Unit]
+Description=Verified rolling backup of OpenOutliner
+
+[Service]
+Type=oneshot
+WorkingDirectory=/root/2026/openOutliner
+ExecStart=/usr/bin/python3 deploy/rolling_backup.py data/openoutliner.sqlite /root/openoutliner-backups/rolling
+UMask=0077
+TimeoutStartSec=5min
+NoNewPrivileges=true
+PrivateTmp=true

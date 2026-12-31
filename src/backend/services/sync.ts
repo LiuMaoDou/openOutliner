@@ -4,10 +4,22 @@ import { removedSystemWorkspaceNames } from "../shared/syncSafety.js"
 import { canonicalSnapshot, RevisionWindow, type FullEnvelope } from "../shared/syncProtocol.js";
 import type { SqlDatabase } from "../shared/sql.js";
 import { MAX_SYNC_CHANGES } from "../shared/uploadLimits.js";
-import { tables, rowKey, snapshot, mergeChanges, applySnapshotChanges, SyncConflict, type Change, type Table } from "../shared/sync.js";
+import { tables, restoreKey, rowKey, snapshot, mergeChanges, applySnapshotChanges, SyncConflict, type Change, type Table } from "../shared/sync.js";
 
 const row = z.record(z.string(), z.union([z.string(), z.number().finite(), z.null()]));
-const payload = z.object({ deviceId: z.string().uuid().optional(), changes: z.array(z.object({ table: z.enum(tables), key: z.string(), before: row.nullable(), after: row.nullable() })).max(MAX_SYNC_CHANGES) });
+const payload = z.object({
+  deviceId: z.string().uuid().optional(),
+  batchId: z.string().uuid().optional(),
+  restoreKeys: z.array(z.string()).max(MAX_SYNC_CHANGES).optional(),
+  changes: z.array(z.object({
+    table: z.enum(tables), key: z.string(), before: row.nullable(), after: row.nullable(),
+    metadataBefore: z.array(row).optional()
+  })).max(MAX_SYNC_CHANGES)
+})
+
+export function snapshotRevision(data: ReturnType<typeof snapshot>) {
+  return createHash("sha256").update(canonicalSnapshot(data)).digest("hex")
+}
 export class SyncService {
   private revisions = new RevisionWindow();
   private lastPull?: { token: string; revision: string };
@@ -45,7 +57,7 @@ export class SyncService {
       this.db.exec("ROLLBACK TO sync_pull; RELEASE sync_pull");
       throw error;
     }
-    return { version: 1, revision: createHash("sha256").update(canonicalSnapshot(data)).digest("hex"), data };
+    return { version: 1, revision: snapshotRevision(data), data };
   }
   incremental(full: FullEnvelope, baseRevision?: string | null) {
     return this.revisions.response(full, baseRevision);
@@ -62,8 +74,19 @@ export class SyncService {
       throw error
     }
   }
+  // An absent receipt is not proof of failure. Fence a delayed POST with a
+  // durable cancellation before the client can supersede its pending batch.
+  settle(batchId: string) {
+    z.string().uuid().parse(batchId)
+    this.db.prepare(`INSERT OR IGNORE INTO sync_batches (batch_id, recorded_at) VALUES (?, ?)`)
+      .run(batchId, new Date().toISOString())
+    const row = this.db.prepare("SELECT request_hash, revision FROM sync_batches WHERE batch_id = ?").get(batchId)!
+    return { batchId, applied: row.request_hash !== null, hash: row.request_hash, revision: row.revision }
+  }
+
   push(input: unknown) {
-    const { changes, deviceId } = payload.parse(input);
+    const { changes, deviceId, batchId, restoreKeys } = payload.parse(input)
+    const hash = batchId ? createHash("sha256").update(JSON.stringify(input)).digest("hex") : null
     const columnsByTable = new Map<Table, string[]>();
     for (const change of changes) {
       let columns = columnsByTable.get(change.table);
@@ -78,6 +101,24 @@ export class SyncService {
     this.db.exec("BEGIN IMMEDIATE;");
     try {
       const current = snapshot(this.db);
+      if (batchId) {
+        const receipt = this.db.prepare("SELECT request_hash FROM sync_batches WHERE batch_id = ?").get(batchId)
+        if (receipt) {
+          if (receipt.request_hash !== hash) throw new SyncConflict(current, ["此上传批次已取消或内容不一致。"])
+          // Return today's state, including edits or purges since the first commit.
+          const result = this.pull()
+          this.db.exec("COMMIT")
+          return result
+        }
+      }
+      const approved = new Set(restoreKeys)
+      const deleted = this.db.prepare("SELECT 1 FROM sync_deletions WHERE object_type = ? AND object_id = ?")
+      for (const { table, before, after } of changes) {
+        if ((table === "nodes" || table === "workspaces") && !before && after &&
+            deleted.get(table, after.id) && !approved.has(restoreKey(table, after))) {
+          throw new SyncConflict(current, ["该内容已被永久删除，请核对备份后明确选择是否恢复。"])
+        }
+      }
       const merged = mergeChanges(current, changes as Change[]);
       const removedSystemWorkspaces = removedSystemWorkspaceNames(current, merged)
       if (removedSystemWorkspaces.length) {
@@ -98,7 +139,11 @@ export class SyncService {
           }
         }
       }
-      const result = this.pull();
+      const result = this.pull()
+      if (batchId) {
+        this.db.prepare("INSERT INTO sync_batches (batch_id, request_hash, revision, recorded_at) VALUES (?, ?, ?, ?)")
+          .run(batchId, hash, result.revision, new Date().toISOString())
+      }
       this.db.exec("COMMIT;");
       return result;
     } catch (error) { this.db.exec("ROLLBACK;"); throw error; }

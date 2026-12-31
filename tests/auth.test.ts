@@ -43,6 +43,10 @@ it("requires login, sets an HttpOnly session, and rejects cross-origin writes", 
   const response = await fetch(`${url}/api/sync`, { headers });
   expect(response.status).toBe(200); expect((await response.json()).version).toBe(1);
   expect((await fetch(`${url}/api/sync`, { method: "POST", headers: { ...headers, origin: "https://other.example" }, body: '{"changes":[]}' })).status).toBe(403);
+  const settle = `${url}/api/sync/batches/${crypto.randomUUID()}/settle`
+  expect((await fetch(settle, { method: "POST" })).status).toBe(401)
+  expect((await fetch(settle, { method: "POST", headers: { ...headers, origin: url } })).status).toBe(200)
+  expect((await fetch(`${url}/api/sync`, { method: "POST", headers: { ...headers, origin: url }, body: '{"changes":[{}]}' })).status).toBe(426)
   expect((await fetch(`${url}/api/sync`, { method: "POST", headers: { ...headers, origin: url }, body: '{"changes":[]}' })).status).toBe(200);
 });
 

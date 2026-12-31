@@ -3,7 +3,7 @@ import { describe, expect, it } from "vitest"
 import { openDatabase } from "../src/backend/db/database.js"
 import { OutlinerService } from "../src/backend/services/outliner.js"
 import { SyncService } from "../src/backend/services/sync.js"
-import { changesBetween, replaceSnapshot, snapshot, SyncConflict, type Snapshot } from "../src/backend/shared/sync.js"
+import { changesBetween, replaceSnapshot, restorationKeys, snapshot, SyncConflict, type Snapshot } from "../src/backend/shared/sync.js"
 import { archivedContent, deletionPlan, recoveryItems, restoreSelected, verifiedMerge, type DeletionLog } from "../src/web/deletionReview.js"
 
 const digest = async (value: string) => createHash("sha256").update(value).digest("hex")
@@ -25,6 +25,22 @@ const plan = (base: Snapshot, local: Snapshot, cloud: Snapshot) =>
   deletionPlan({ base, local, cloud, reasons: [], canMerge: true })!
 
 describe("server deletion receipts and offline review", () => {
+  it("does not accept a purge receipt over a local tag removal or addition", async () => {
+    const { db, service, base, first, log } = fixture()
+    try {
+      service.removeNodeTag(first.id, service.listNodeTags(first.id)[0].id)
+      const removed = snapshot(db)
+      service.setNodeTag(first.id, "offline")
+      const added = snapshot(db)
+      replaceSnapshot(db, base)
+      service.deleteNode(first.id)
+      service.emptyRecycleBin()
+      for (const local of [removed, added]) {
+        expect(await verifiedMerge(base, local, snapshot(db), log(), digest)).toBeUndefined()
+      }
+    } finally { db.close() }
+  })
+
   it("accepts insertion above a purged sibling but never drops edits to that sibling", async () => {
     const { db, base, service, sub, second, log } = fixture()
     try {
@@ -139,7 +155,10 @@ describe("server deletion receipts and offline review", () => {
       sync.push(payload)
       expect(log()).toEqual(firstLog)
       expect((await verifiedMerge(base, base, removed.data, log(), digest))?.verified).toHaveLength(6)
-      sync.push({ changes: changesBetween(removed.data, base) })
+      const changes = changesBetween(removed.data, base)
+      expect(() => sync.push({ changes })).toThrow(SyncConflict)
+      expect(log()).toEqual(firstLog)
+      sync.push({ changes, restoreKeys: restorationKeys(removed.data, base) })
       expect(log().removals).toEqual([])
       replaceSnapshot(db, removed.data)
       expect(await verifiedMerge(base, base, removed.data, log(), digest)).toBeUndefined()

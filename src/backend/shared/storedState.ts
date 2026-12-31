@@ -7,6 +7,7 @@ export interface StoredState {
   bytes: Uint8Array;
   base: Snapshot;
   revision: string;
+  restoreKeys?: string[]
   conflict?: { current: Snapshot; conflicts: string[] };
   backups: SnapshotBackup[];
   schemaVersion?: number;

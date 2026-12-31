@@ -75,6 +75,7 @@ export async function verifiedMerge(base: Snapshot, local: Snapshot, cloud: Snap
   const receipts = new Map(log.removals.map(item => [key(item.object_type, item.object_id), item]))
   const verified: Receipt[] = []
   const shiftedRemovals = new Set<Row["id"]>()
+  const removedNodes = new Set<Row["id"]>()
   for (const table of ["workspaces", "nodes"] as const) {
     const original = index(base[table]), remote = index(cloud[table])
     let shifted: Set<Row["id"]> | undefined
@@ -98,6 +99,7 @@ export async function verifiedMerge(base: Snapshot, local: Snapshot, cloud: Snap
       if (item.source === "archive") {
         if (!item.archive_digest || await digest(archivedContent(row)) !== item.archive_digest) return
       } else if (item.source !== "server" && item.source !== "sync") return
+      if (table === "nodes") removedNodes.add(row.id)
       verified.push(item)
     }
   }
@@ -108,6 +110,10 @@ export async function verifiedMerge(base: Snapshot, local: Snapshot, cloud: Snap
       if (!before || !after || (table !== "nodes" && table !== "workspaces")) return true
       return !sameContent(before, after) && !(table === "nodes" && shiftedRemovals.has(after.id))
     })
+    // A receipt verifies the node identity only. A local field/tag edit to
+    // that identity is not safe to drop, even when its link is now absent.
+    if (pending.some(c => (c.table === "node_tags" || c.table === "field_values") &&
+        removedNodes.has((c.after ?? c.before)!.node_id))) return
     if (pending.length) rebaseAppends(pending, local, cloud)
     const merged = pending.length ? mergeChanges(cloud, pending) : cloud
     const next = changesBetween(cloud, merged)
@@ -201,6 +207,12 @@ export function restoreSelected(source: Snapshot, target: Snapshot, picks: Reado
     for (const row of source[table]) if (whole.has(row.workspace_id)) insert(table, row)
   }
   for (const table of ["node_tags", "field_values"] as const) {
+    // A trashed copy can hold older values or links explicitly removed offline.
+    result[table] = result[table].filter(row => {
+      if (!restored.has(row.node_id)) return true
+      existing.get(table)!.delete(rowKey(table, row))
+      return false
+    })
     for (const row of source[table]) if (restored.has(row.node_id)) insert(table, row)
   }
   validateTrees(result)

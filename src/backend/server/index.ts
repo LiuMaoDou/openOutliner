@@ -1,7 +1,7 @@
 import { appRecoveryHtml, webBuildInfo } from "./appRecovery.js";
 import { staticFile } from "./staticFiles.js";
 import { dispatch } from "../shared/dispatch.js";
-import { SyncService } from "../services/sync.js";
+import { SyncService, snapshotRevision } from "../services/sync.js";
 import { SyncUploadStore } from "./syncUploads.js";
 import { DIRECT_SYNC_BYTES, SYNC_CHUNK_BYTES } from "../shared/uploadLimits.js";
 import { SyncConflict } from "../shared/sync.js";
@@ -69,6 +69,19 @@ server.listen(port, host, () => {
   server.once("close", () => syncUploads.dispose());
 });
 
+function receiveBatch(res: ServerResponse, url: URL, input: unknown) {
+  // Old tabs may still have the previous service worker. Keep their edits
+  // pending locally until the client can journal them before sending.
+  if (input && typeof input === "object" && "changes" in input && Array.isArray(input.changes) &&
+      input.changes.length && !("batchId" in input)) {
+    sendJson(res, { error: "请保存并更新应用后继续同步，本机修改已保留。" }, 426)
+    return
+  }
+  const full = sync.push(input)
+  if (input && typeof input === "object" && "batchId" in input) res.setHeader("X-Sync-Batch", String(input.batchId))
+  sendJson(res, url.searchParams.get("incremental") === "1" ? sync.incremental(full, url.searchParams.get("baseRevision")) : full)
+}
+
 async function routeApi(req: IncomingMessage, res: ServerResponse): Promise<void> {
   const url = new URL(req.url ?? "/", `http://${req.headers.host ?? "127.0.0.1"}`);
   const path = url.pathname;
@@ -76,6 +89,11 @@ async function routeApi(req: IncomingMessage, res: ServerResponse): Promise<void
 
   if (method === "GET" && path === "/api/sync/deletions") {
     sendJson(res, sync.deletions())
+    return
+  }
+  const settlement = path.match(/^\/api\/sync\/batches\/([0-9a-f-]{36})\/settle$/)
+  if (method === "POST" && settlement) {
+    sendJson(res, sync.settle(settlement[1]))
     return
   }
   if (method === "POST" && path === "/api/sync/uploads") {
@@ -86,8 +104,7 @@ async function routeApi(req: IncomingMessage, res: ServerResponse): Promise<void
     const [, id, action] = staged;
     if (action === "abort") { syncUploads.abort(id); sendJson(res, { ok: true }); return; }
     if (action === "commit") {
-      const full = sync.push(syncUploads.finish(id));
-      sendJson(res, url.searchParams.get("incremental") === "1" ? sync.incremental(full, url.searchParams.get("baseRevision")) : full);
+      receiveBatch(res, url, syncUploads.finish(id))
       return;
     }
     sendJson(res, syncUploads.append(id, Number(action), await readBody(req, SYNC_CHUNK_BYTES)));
@@ -99,11 +116,9 @@ async function routeApi(req: IncomingMessage, res: ServerResponse): Promise<void
       sendJson(res, sync.pullIncremental(url.searchParams.get("baseRevision")));
       return;
     }
-    const full = method === "GET" ? sync.pull() : sync.push(await readJson(req));
-    const result = url.searchParams.get("incremental") === "1"
-      ? sync.incremental(full, url.searchParams.get("baseRevision"))
-      : full;
-    sendJson(res, result); return;
+    if (method === "POST") receiveBatch(res, url, await readJson(req))
+    else sendJson(res, sync.pull())
+    return
   }
   if (path === "/api/translation/english" && method === "POST") {
     const translated = await translateToEnglish(await readJson(req), await readTranslationSettings());
@@ -147,7 +162,7 @@ function sendText(res: ServerResponse, payload: string, contentType: string, sta
 }
 
 function sendError(res: ServerResponse, error: unknown): void {
-  if (error instanceof SyncConflict) { sendJson(res, { error: error.message, current: error.current, conflicts: error.conflicts }, 409); return; }
+  if (error instanceof SyncConflict) { sendJson(res, { error: error.message, current: error.current, revision: snapshotRevision(error.current), conflicts: error.conflicts }, 409); return; }
   const status =
     error instanceof NotFoundError || error instanceof ValidationError || error instanceof TranslationError ? error.statusCode : 500;
   sendJson(
