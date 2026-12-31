@@ -1,5 +1,6 @@
-import { BookOpen, Book, Bold, CircleCheck, Copy, CalendarX2, Code2, FolderTree, Highlighter, Italic, Languages,
-  ListPlus, Minus, Palette, Strikethrough, X } from "lucide-react";
+import { BookOpen, Book, CircleCheck, Copy, CalendarX2, FolderTree, Languages,
+  ListPlus, Minus, X } from "lucide-react";
+import { MarkdownControls, MobileEditToolbar } from "./MarkdownControls"
 import { KnowledgePreview } from "./KnowledgePreview"
 import { createPortal, flushSync } from "react-dom";
 import { memo, useMemo, useCallback, useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type MouseEvent, type PointerEvent } from "react";
@@ -14,7 +15,7 @@ import { beginNodeEdit, endNodeEdit, flushNodeDraft, readNodeDraft, stageNodeDra
 import { getChildCountLabel, formatNodeDate, getTitleDragSelectionMode, resizeTitleInput, focusTitleInput,
   getNodeEnterAction, shouldIgnoreTextInputKeyDown, isTitleCaretAtEdge, getPreviewSelectionStart,
   type NodeSelectionPosition, type DropPlacement, type OutlineSelectionActions } from "./outlineInteraction";
-import { MARKDOWN_TEXT_COLORS, handleMarkdownShortcut, applyMarkdownStyle,
+import { handleMarkdownShortcut, applyMarkdownStyle,
   applyMarkdownTextColor, applyPastedMarkdownLink,
   type MarkdownStyle, type MarkdownTextColor } from "./markdownEditing";
 
@@ -116,12 +117,14 @@ export function useRowActions(actions: RowActions) {
 }
 
 export const NodeRow = memo(function NodeRow({
-  node, renderTitle, narrow, depth, selected, selectionPosition, active, canDrag,
+  node, renderTitle, narrow, mobileEditing, canIndent, depth, selected, selectionPosition, active, canDrag,
   dragging, dropPlacement, knowledgeCollapsed, tagCatalog, selectionActions, isTranslating, bindActions
 }: {
   node: FlatNodeData;
   renderTitle: ReturnType<typeof createTitlePreview>;
   narrow: boolean;
+  mobileEditing: boolean
+  canIndent: boolean
   depth: number;
   selected: boolean;
   selectionPosition: NodeSelectionPosition | null;
@@ -157,7 +160,7 @@ export const NodeRow = memo(function NodeRow({
     registerInput(getInput);
     return () => registerInput(null);
   }, [getInput, registerInput]);
-  const inlineTagSelectionRef = useRef<{ value: string; start: number } | null>(null);
+  const pendingSelectionRef = useRef<{ value: string; start: number; end: number } | null>(null);
   const [titleFocused, setTitleFocused] = useState(false);
   const titleMeasureRef = useRef<HTMLDivElement | null>(null);
   const markdownMenuRef = useRef<HTMLDivElement | null>(null);
@@ -191,6 +194,12 @@ export const NodeRow = memo(function NodeRow({
   }, [node.id]);
   const previewSelectionCleanupRef = useRef<(() => void) | null>(null);
   const suppressTitleClickRef = useRef(false);
+
+  // A newly inserted row keeps its textarea when its temporary ID is confirmed.
+  // Start the durable edit session even though focus never left the control.
+  useLayoutEffect(() => {
+    if (titleFocused && !node.id.startsWith("temp-")) beginNodeEdit(node.id, "title", node.title)
+  }, [node.id, titleFocused])
 
   // Resolve the latest draft once per committed mount or external title
   // change, before paint. Discarded renders never read synchronous storage.
@@ -234,20 +243,20 @@ export const NodeRow = memo(function NodeRow({
     nodeId: node.id, value: localTitle, inputRef: titleInputRef, tags: tagCatalog,
     onAdd: onTagAdd, onError: onTagError,
     onApply: (title, selectionStart) => {
-      inlineTagSelectionRef.current = { value: title, start: selectionStart };
+      pendingSelectionRef.current = { value: title, start: selectionStart, end: selectionStart };
       setLocalTitle(title);
       flushTitle(title);
     }
   });
 
   useLayoutEffect(() => {
-    const selection = inlineTagSelectionRef.current;
+    const selection = pendingSelectionRef.current;
     const input = titleInputRef.current;
     if (selection && input && document.activeElement === input && input.value === selection.value) {
-      input.setSelectionRange(selection.start, selection.start);
+      input.setSelectionRange(selection.start, selection.end);
       resizeTitleInput(input);
     }
-    inlineTagSelectionRef.current = null;
+    pendingSelectionRef.current = null;
   }, [localTitle]);
 
   // Cleanup timer on unmount
@@ -273,6 +282,9 @@ export const NodeRow = memo(function NodeRow({
     const closeOnWindowBlur = () => closeMenus();
     const closeOnScroll = (event: Event) => {
       const target = event.target;
+      // A previously focused sidebar input can scroll internally after blur.
+      // Only scrolling the editor or its ancestors moves the format menu anchor.
+      if (markdownMenu && target instanceof Element && !target.contains(titleInputRef.current)) return
       if (target instanceof Node && (markdownMenuRef.current?.contains(target) || nodeContextMenuRef.current?.contains(target))) return;
       closeMenus();
     };
@@ -296,14 +308,16 @@ export const NodeRow = memo(function NodeRow({
   const commitMarkdownEdit = (
     nextTitle: string,
     selectionStart: number,
-    selectionEnd: number,
-    restoreFocus = true
+    selectionEnd: number
   ) => {
     setLocalTitle(nextTitle);
     flushTitle(nextTitle);
     if (!node.id.startsWith("temp-")) void flushNodeDraft(node.id, "title").catch(() => {});
     setMarkdownMenu(null);
-    if (!restoreFocus) return;
+    if (mobileEditing) {
+      pendingSelectionRef.current = { value: nextTitle, start: selectionStart, end: selectionEnd }
+      return
+    }
     window.setTimeout(() => {
       const input = titleInputRef.current;
       if (!input) return;
@@ -312,27 +326,20 @@ export const NodeRow = memo(function NodeRow({
     }, 0);
   };
 
-  const applyMarkdownStyleFromMenu = (style: MarkdownStyle) => {
-    if (!markdownMenu) return;
-    const result = applyMarkdownStyle(
-      localTitle,
-      markdownMenu.selectionStart,
-      markdownMenu.selectionEnd,
-      style
-    );
-    commitMarkdownEdit(result.value, result.selectionStart, result.selectionEnd);
-  };
+  const applyStyle = (style: MarkdownStyle) => {
+    const range = mobileEditing ? titleInputRef.current : markdownMenu
+    if (!range) return
+    const result = applyMarkdownStyle(localTitle, range.selectionStart, range.selectionEnd, style, "")
+    commitMarkdownEdit(result.value, result.selectionStart, result.selectionEnd)
+  }
 
-  const applyMarkdownTextColorFromMenu = (color: MarkdownTextColor | null) => {
-    if (!markdownMenu) return;
-    const result = applyMarkdownTextColor(
-      localTitle,
-      markdownMenu.selectionStart,
-      markdownMenu.selectionEnd,
-      color
-    );
-    commitMarkdownEdit(result.value, result.selectionStart, result.selectionEnd);
-  };
+  const applyColor = (color: MarkdownTextColor | null) => {
+    const range = mobileEditing ? titleInputRef.current : markdownMenu
+    if (!range) return
+    const result = applyMarkdownTextColor(localTitle, range.selectionStart, range.selectionEnd, color)
+    if (result.value === localTitle && mobileEditing) return
+    commitMarkdownEdit(result.value, result.selectionStart, result.selectionEnd)
+  }
 
   const toggleMarkdownColorPalette = () => {
     setMarkdownMenu(current => {
@@ -354,6 +361,7 @@ export const NodeRow = memo(function NodeRow({
     clientY: number,
     placement: "pointer" | "selection" = "pointer"
   ) => {
+    if (mobileEditing) return false
     const selectionStart = input.selectionStart ?? 0;
     const selectionEnd = input.selectionEnd ?? selectionStart;
     if (selectionStart === selectionEnd) return false;
@@ -604,7 +612,6 @@ export const NodeRow = memo(function NodeRow({
             setTitleFocused(true);
             resizeTitleInput(event.currentTarget);
             inlineTags.refresh(event.currentTarget);
-            if (!node.id.startsWith("temp-")) beginNodeEdit(node.id, "title", node.title);
             onFocusSelect();
           }}
           onClick={event => {
@@ -686,6 +693,11 @@ export const NodeRow = memo(function NodeRow({
             openMarkdownContextMenu(input, event.clientX, event.clientY, "selection");
           }}
           onContextMenu={event => {
+            if (mobileEditing) {
+              // Leave the native selection handles and clipboard menu available.
+              event.stopPropagation()
+              return
+            }
             if (!openMarkdownContextMenu(event.currentTarget, event.clientX, event.clientY)) return;
             event.preventDefault();
             event.stopPropagation();
@@ -744,6 +756,11 @@ export const NodeRow = memo(function NodeRow({
         <div
           className="nodeTitlePreview"
           onPointerDown={event => beginTitlePointerSelection(event, true)}
+          onMouseDown={event => {
+            // Keep the current keyboard inset until click focuses the next row.
+            // Early blur can move the tapped preview out from under the pointer.
+            if (mobileEditing && document.activeElement?.matches(".nodeTitle")) event.preventDefault()
+          }}
           onClick={event => {
             event.stopPropagation();
             if (suppressTitleClickRef.current) {
@@ -792,14 +809,22 @@ export const NodeRow = memo(function NodeRow({
           <KnowledgePreview content={node.knowledge} />
         </div>
       )}
-      {markdownMenu && createPortal(
+      {mobileEditing && titleFocused && (
+        <MobileEditToolbar inputRef={titleInputRef}
+          canIndent={canIndent && !node.id.startsWith("temp-")}
+          canOutdent={depth > 0 && !node.id.startsWith("temp-")}
+          onIndent={() => { inlineTags.close(); onIndent() }}
+          onOutdent={() => { inlineTags.close(); onOutdent() }}
+          onStyle={applyStyle} onColor={applyColor} />
+      )}
+      {!mobileEditing && markdownMenu && createPortal(
         <div
           ref={markdownMenuRef}
           className="markdownContextMenu"
           role="dialog"
           aria-label="Format selected text"
           style={{ left: markdownMenu.x, top: markdownMenu.y }}
-          onPointerDown={event => event.stopPropagation()}
+          onPointerDown={event => { event.preventDefault(); event.stopPropagation() }}
           onClick={event => event.stopPropagation()}
           onContextMenu={event => {
             event.preventDefault()
@@ -810,66 +835,8 @@ export const NodeRow = memo(function NodeRow({
             <span>Format selection</span>
             <small>Markdown</small>
           </div>
-          <div className="markdownFormatButtons">
-            <button type="button" aria-label="Bold" onPointerDown={event => event.preventDefault()} onClick={() => applyMarkdownStyleFromMenu("bold")}>
-              <Bold size={16} />
-              <span>Bold</span>
-            </button>
-            <button type="button" aria-label="Italic" onPointerDown={event => event.preventDefault()} onClick={() => applyMarkdownStyleFromMenu("italic")}>
-              <Italic size={16} />
-              <span>Italic</span>
-            </button>
-            <button type="button" aria-label="Strike" onPointerDown={event => event.preventDefault()} onClick={() => applyMarkdownStyleFromMenu("strike")}>
-              <Strikethrough size={16} />
-              <span>Strike</span>
-            </button>
-            <button type="button" aria-label="Inline code" onPointerDown={event => event.preventDefault()} onClick={() => applyMarkdownStyleFromMenu("code")}>
-              <Code2 size={16} />
-              <span>Code</span>
-            </button>
-            <button className="markdownHighlightButton" type="button" aria-label="Highlight" onPointerDown={event => event.preventDefault()} onClick={() => applyMarkdownStyleFromMenu("highlight")}>
-              <Highlighter size={16} />
-              <span>Highlight</span>
-            </button>
-            <button
-              className="markdownColorButton"
-              type="button"
-              aria-label="Text color"
-              aria-expanded={markdownMenu.colorPaletteOpen}
-              onPointerDown={event => event.preventDefault()}
-              onClick={toggleMarkdownColorPalette}
-            >
-              <Palette size={16} />
-              <span>Text color</span>
-            </button>
-          </div>
-          {markdownMenu.colorPaletteOpen && (
-            <div className="markdownColorPalette" role="group" aria-label="Text colors">
-              <button
-                className="markdownColorSwatch markdownColorSwatch-default"
-                type="button"
-                aria-label="Default color"
-                onPointerDown={event => event.preventDefault()}
-                onClick={() => applyMarkdownTextColorFromMenu(null)}
-              >
-                <i>A</i>
-                <span>Default</span>
-              </button>
-              {MARKDOWN_TEXT_COLORS.map(color => (
-                <button
-                  className={`markdownColorSwatch markdownColorSwatch-${color.id}`}
-                  type="button"
-                  aria-label={`${color.label} text`}
-                  key={color.id}
-                  onPointerDown={event => event.preventDefault()}
-                  onClick={() => applyMarkdownTextColorFromMenu(color.id)}
-                >
-                  <i />
-                  <span>{color.label}</span>
-                </button>
-              ))}
-            </div>
-          )}
+          <MarkdownControls open={markdownMenu.colorPaletteOpen} toggle={toggleMarkdownColorPalette}
+            onStyle={applyStyle} onColor={applyColor} />
         </div>,
         document.body
       )}

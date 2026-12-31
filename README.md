@@ -18,7 +18,7 @@ OpenOutliner is a local-first outliner for notes, tasks, and schedules, inspired
 - Batch indentation, dragging, deletion, and one-step undo for selected nodes while preserving their subtrees and order.
 - Workspace-scoped undo/redo for outline creation, editing, movement, indentation, and deletion.
 - Inline Markdown rendering in outline titles for bold, italic, strike, inline code, highlight, and links.
-- A compact formatting toolbar appears when title text is selected; pasting a URL over selected text creates a Markdown link automatically.
+- A formatting toolbar appears when editing on mobile or selecting title text on desktop; pasting a URL over selected text creates a Markdown link automatically.
 - Markdown keyboard shortcuts for bold, italic, strike, inline code, highlight, and clipboard links.
 - Dot-based node dragging with before/inside/after drop targets and a live multi-node drag preview.
 - Drag outline subtrees directly onto a workspace in the sidebar, or use the node action to convert an outline into a workspace.
@@ -57,6 +57,7 @@ Open `http://127.0.0.1:4317` while online first and let the app finish caching. 
 - Use `Enter` on an empty row to create and focus the next row.
 - Use `Enter` inside a title to split it at the caret. At the beginning of a non-empty title, it inserts a new row before the complete outline and keeps its subtree together.
 - Use `Tab` and `Shift+Tab` to indent and outdent a single node.
+- On mobile, tap a title to show the toolbar above the keyboard. **缩进** moves the node and its children under the previous sibling. **提升** moves the branch up one level, immediately after its parent. The Android client keeps its native buttons for these actions. The outline scrolls to keep new rows and the current text selection visible above the toolbar.
 - Use `ArrowUp` and `ArrowDown` to move focus through the outline.
 - Use the dot next to a node title to drag it before, inside, or after another node.
 - Drag a node's dot onto a workspace in the left sidebar to move its complete subtree there. Selected nodes move together, and the destination is highlighted before dropping.
@@ -78,7 +79,7 @@ Open `http://127.0.0.1:4317` while online first and let the app finish caching. 
 
 ### Markdown In Titles
 
-- Select title text to open the compact Markdown toolbar for bold, italic, strike, inline code, and highlight.
+- Select title text to format it with bold, italic, strike, inline code, highlight, or text color. On mobile, tap a style with no selection to insert paired markers and type between them.
 - Copy a URL, select existing title text, and paste. OpenOutliner converts it to `[selected text](URL)`; ordinary text still pastes normally.
 - `Ctrl/Cmd+B`: bold.
 - `Ctrl/Cmd+I`: italic.

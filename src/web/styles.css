@@ -1423,7 +1423,7 @@ input.workspaceItemTitle:focus-visible {
 .outlineList {
   max-width: 980px;
   margin: 0 auto;
-  padding: 8px 0 80px;
+  padding: 8px 0 max(80px, var(--edit-inset, 0px));
   overflow-anchor: none;
 }
 
@@ -2358,6 +2358,112 @@ body.isSelectingNodes .nodeTitlePreview {
 .knowledgeMarkdown a:hover {
   color: var(--accent-foreground);
   text-decoration-thickness: 2px;
+}
+
+.mobileEditToolbar {
+  position: fixed;
+  z-index: 30;
+  left: 0;
+  bottom: 0;
+  width: 100%;
+  padding: 4px max(5px, env(safe-area-inset-right)) calc(4px + env(safe-area-inset-bottom)) max(5px, env(safe-area-inset-left));
+  background: var(--surface);
+  border-top: 1px solid var(--border);
+  box-shadow: 0 -4px 16px rgb(0 0 0 / 5%);
+  user-select: none;
+  -webkit-user-select: none;
+  touch-action: manipulation;
+}
+
+.mobileEditToolbar.keyboardRaised {
+  padding-bottom: 4px;
+}
+
+.mobileEditToolbar fieldset {
+  display: grid;
+  grid-template-columns: minmax(0, 6fr) minmax(88px, 2.4fr);
+  max-width: 560px;
+  min-width: 0;
+  margin: 0 auto;
+  padding: 0;
+  border: 0;
+}
+
+.mobileEditToolbar .markdownFormatButtons {
+  grid-area: 2 / 1;
+  gap: 0;
+  margin-right: 4px;
+}
+
+.mobileEditToolbar [data-native-hierarchy="true"] .markdownFormatButtons {
+  grid-column: 1 / -1;
+  margin-right: 0;
+}
+
+.mobileEditToolbar :is(.markdownFormatButtons, .markdownColorPalette) span {
+  display: none;
+}
+
+.mobileEditToolbar .markdownFormatButtons button,
+.mobileHierarchy button {
+  height: 44px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--radius);
+  color: var(--foreground);
+  background: transparent;
+}
+
+.mobileEditToolbar .markdownFormatButtons svg {
+  width: 19px;
+  height: 19px;
+}
+
+.mobileHierarchy {
+  grid-area: 2 / 2;
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  padding-left: 4px;
+  border-left: 1px solid var(--border);
+}
+
+.mobileHierarchy button {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 2px;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--text-color-blue);
+}
+
+.mobileEditToolbar button:disabled {
+  color: var(--muted-foreground);
+  opacity: .48;
+}
+
+.mobileEditToolbar button:active:not(:disabled),
+.mobileEditToolbar .markdownColorButton[aria-expanded="true"] {
+  background: var(--accent);
+  color: var(--text-color-blue);
+}
+
+.mobileEditToolbar .markdownColorPalette {
+  grid-area: 1 / 1 / 2 / -1;
+  margin: 0 0 4px;
+  padding: 0;
+  border: 0;
+  border-bottom: 1px solid var(--border);
+}
+
+.mobileEditToolbar .markdownColorSwatch {
+  height: 44px;
+}
+
+.mobileEditToolbar .markdownColorSwatch i {
+  width: 22px;
+  height: 22px;
 }
 
 .markdownContextMenu {
@@ -3580,7 +3686,7 @@ body.isSelectingNodes .nodeTitlePreview {
   }
 }
 
-@media (max-width: 760px) {
+@media (max-width: 760px), (max-width: 980px) and (pointer: coarse) {
   .mainPane {
     height: 100dvh;
   }
@@ -3705,7 +3811,7 @@ body.isSelectingNodes .nodeTitlePreview {
   }
 
   .outlineList {
-    padding-bottom: 28px;
+    padding-bottom: max(28px, var(--edit-inset, 0px));
   }
 
   .commentsRestoreButton {
@@ -3752,7 +3858,7 @@ body.isSelectingNodes .nodeTitlePreview {
   .nodeTitleMeasure {
     min-height: 34px;
     padding: 4px 5px 4px 0;
-    font-size: 0.95rem;
+    font-size: max(16px, 0.95rem);
   }
 
   .nodeTags {

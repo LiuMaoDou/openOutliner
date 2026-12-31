@@ -1160,6 +1160,15 @@ describe("tree operations", () => {
     expect(applyMarkdownStyle("`Alpha`", 0, 7, "code").value).toBe("Alpha");
   });
 
+  it("places a mobile caret inside paired markers without inserting placeholder text", () => {
+    const bold = applyMarkdownStyle("甲乙", 1, 1, "bold", "")
+    expect(bold).toEqual({ value: "甲****乙", selectionStart: 3, selectionEnd: 3 })
+    expect(applyMarkdownStyle(bold.value, 3, 3, "bold", "").value).toBe("甲乙")
+    const red = applyMarkdownTextColor("甲乙", 1, 1, "red")
+    expect(red).toEqual({ value: "甲{{color:red}}{{/color}}乙", selectionStart: 14, selectionEnd: 14 })
+    expect(applyMarkdownTextColor(red.value, 14, 14, null).value).toBe("甲乙")
+  })
+
   it("applies, changes, and removes a safe Markdown text color", () => {
     const colored = applyMarkdownTextColor("Alpha Beta", 6, 10, "red");
     expect(colored).toEqual({

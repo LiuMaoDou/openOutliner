@@ -162,7 +162,7 @@ export function applyMarkdownTextColor(
     };
   }
 
-  if (!color || !selected) {
+  if (!color) {
     return { value, selectionStart: start, selectionEnd: end };
   }
 

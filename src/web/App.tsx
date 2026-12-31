@@ -1,3 +1,4 @@
+import { flushSync } from "react-dom"
 import { createTitlePreview } from "./titlePreview";
 import { registerUpdateBarrier } from "./appUpdates";
 import { Check, CircleHelp, CircleCheck, Calendar as CalendarIcon, CalendarDays, CalendarFold, CalendarRange,
@@ -180,6 +181,8 @@ interface ConvertWorkspaceCandidate {
 
 type ResizablePanel = "sidebar" | "inspector";
 
+// Keep the same scroll container when a phone rotates into landscape.
+const compactQuery = "(max-width: 760px), (max-width: 980px) and (pointer: coarse)"
 const DEFAULT_SIDEBAR_WIDTH = 264;
 const MIN_SIDEBAR_WIDTH = 200;
 const MAX_SIDEBAR_WIDTH = 420;
@@ -311,7 +314,7 @@ export function App() {
   const resolvedTempNodeIdsRef = useRef(new Map<string, string>());
   const outlineSurfaceRef = useRef<HTMLDivElement | null>(null);
   const virtualListRef = useRef<HTMLDivElement | null>(null);
-  const compactLayout = useMediaQuery("(max-width: 760px)");
+  const compactLayout = useMediaQuery(compactQuery)
   // At both phone breakpoints the fifth step reaches the CSS indentation
   // limit (64/14 or 42/10). Draw the sixth guide at that edge only once.
   const narrowLayout = useMediaQuery("(max-width: 640px)");
@@ -738,7 +741,7 @@ export function App() {
   }, [flatState]);
 
   useEffect(() => {
-    const media = window.matchMedia("(max-width: 760px)");
+    const media = window.matchMedia(compactQuery);
     const closeInspectorForMobile = () => {
       if (media.matches) setIsInspectorOpen(false);
     };
@@ -869,9 +872,12 @@ export function App() {
     if (isRecycleBinWorkspace) return filteredRecycleBinEntries[index]?.node.id ?? `recycle-bin-${index}`;
     if (isSystemTagsWorkspace) return systemTagRowKey(systemTagRows[index], index);
     if (isTagFiltering) return filteredTagResults[index]?.node.id ?? `tag-result-${index}`;
-    return filteredNodes[index] ?? index;
+    // The server accepts the UUID generated on creation. Keep the same editor
+    // across acknowledgement so fast Enter sequences never drop the IME.
+    const id = filteredNodes[index]
+    return compactLayout && id?.startsWith("temp-") ? id.slice(5) : id ?? index
   }, [isRecycleBinWorkspace, isSystemTagsWorkspace, isTagFiltering, filteredRecycleBinEntries,
-    systemTagRows, filteredTagResults, filteredNodes]);
+    systemTagRows, filteredTagResults, filteredNodes, compactLayout]);
 
   useLayoutEffect(() => {
     const surface = getOutlineScrollElement();
@@ -1022,8 +1028,30 @@ export function App() {
     setSingleSelectedId(id);
   };
 
-  const preserveOutlineScroll = () => {
+  const pendingMobileFocus = useRef<{ id: string; selection: TitleSelection } | null>(null)
+  useLayoutEffect(() => {
+    const pending = pendingMobileFocus.current
+    pendingMobileFocus.current = null
+    if (!pending || selectedId !== pending.id || selectedIndex < 0) return
+    // Promoting a node past a large branch can unmount its virtual row.
+    // Leave an existing editor alone so the native keyboard stays open.
+    const input = inputRefs.current.get(pending.id)?.()
+    if (input === document.activeElement) return
+    if (!input) outlineListRef.current?.centerItem(selectedIndex)
+    focusWhenReady(pending.id, pending.selection)
+  }, [filteredNodes, selectedId, selectedIndex, focusWhenReady])
+
+  const preserveOutlineScroll = (movingId: string) => {
     const element = getOutlineScrollElement();
+    // The phone toolbar keeps the caret above the keyboard after reparenting.
+    const editor = document.activeElement
+    if (compactLayout && editor instanceof HTMLTextAreaElement && editor.matches(".nodeTitle") &&
+        editingNodeIdRef.current === movingId) {
+      pendingMobileFocus.current = {
+        id: movingId, selection: { start: editor.selectionStart, end: editor.selectionEnd }
+      }
+      return () => {}
+    }
     const scrollTop = element?.scrollTop;
     if (!element || scrollTop === undefined) return () => {};
 
@@ -1104,7 +1132,12 @@ export function App() {
     flatStateRef.current = newState;
     setSingleSelectedId(tempId);
     editingNodeIdRef.current = tempId;
-    focusWhenReady(tempId);
+    if (compactLayout) {
+      // Focus in the same commit as the insertion, before the keyboard can dismiss.
+      pendingMobileFocus.current = { id: tempId, selection: { start: 0, end: 0 } }
+    } else {
+      focusWhenReady(tempId)
+    }
     pendingNodeCreateCountRef.current += 1;
 
     try {
@@ -1177,24 +1210,34 @@ export function App() {
             end: tempInput.selectionEnd ?? tempInput.selectionStart ?? tempInput.value.length
           }
         : undefined;
-      if (tempWasEditing) editingNodeIdRef.current = created.id;
-      setFlatState(withCreated);
-      setVisibleIds(computeVisibleIds(withCreated));
-      flatStateRef.current = withCreated;
-      localNodeTitlesRef.current.delete(tempId);
-      localNodeTitlesRef.current.set(created.id, latestTitle);
-      reconcilingNodeIdsRef.current.add(created.id);
-      if (tempWasSelected || tempWasPrimary || tempWasAnchor || tempWasEditing) {
-        const nextSelectedIds = new Set(selectedNodeIdsRef.current);
-        nextSelectedIds.delete(tempId);
-        nextSelectedIds.add(created.id);
-        setNodeSelection(
-          nextSelectedIds,
-          tempWasPrimary || tempWasEditing ? created.id : selectedIdRef.current,
-          tempWasAnchor ? created.id : selectionAnchorIdRef.current
-        );
-        if (tempWasPrimary || tempWasEditing) focusWhenReady(created.id, tempSelection);
+      const confirmNode = () => {
+        if (tempWasEditing) editingNodeIdRef.current = created.id;
+        setFlatState(withCreated);
+        setVisibleIds(computeVisibleIds(withCreated));
+        flatStateRef.current = withCreated;
+        localNodeTitlesRef.current.delete(tempId);
+        localNodeTitlesRef.current.set(created.id, latestTitle);
+        reconcilingNodeIdsRef.current.add(created.id);
+        if (tempWasSelected || tempWasPrimary || tempWasAnchor || tempWasEditing) {
+          const nextSelectedIds = new Set(selectedNodeIdsRef.current);
+          nextSelectedIds.delete(tempId);
+          nextSelectedIds.add(created.id);
+          setNodeSelection(
+            nextSelectedIds,
+            tempWasPrimary || tempWasEditing ? created.id : selectedIdRef.current,
+            tempWasAnchor ? created.id : selectionAnchorIdRef.current
+          );
+          if (compactLayout && tempWasEditing) {
+            pendingMobileFocus.current = { id: created.id, selection: tempSelection ?? { start: 0, end: 0 } }
+          } else if (!compactLayout && (tempWasPrimary || tempWasEditing)) {
+            focusWhenReady(created.id, tempSelection)
+          }
+        }
       }
+      // Enter can arrive between switching the tree ID and committing the new
+      // row handlers. Publish both together for the active mobile editor.
+      if (compactLayout && tempWasEditing) flushSync(confirmNode)
+      else confirmNode()
       if (
         draft &&
         draftParentId &&
@@ -1421,7 +1464,7 @@ export function App() {
     const nextPosition =
       currentSource.parentId === parentId && sourceIndex < position ? position - 1 : position;
     if (currentSource.parentId === parentId && sourceIndex === nextPosition) return;
-    const restoreScroll = preserveOutlineScroll();
+    const restoreScroll = preserveOutlineScroll(currentSource.id)
     const newState = moveNode(before, currentSource.id, parentId, nextPosition);
     setFlatState(newState);
     setVisibleIds(computeVisibleIds(newState));
@@ -1801,9 +1844,9 @@ export function App() {
       throw new Error("Wait for new nodes to finish saving before moving the selection.");
     }
 
-    const restoreScroll = preserveOutlineScroll();
     const newState = moveNodes(workingState, movingIds, parentId, position);
     if (newState === workingState) return;
+    const restoreScroll = preserveOutlineScroll(movingIds[0])
     const selectionBefore = new Set(selectedNodeIdsRef.current);
     const primaryBefore = selectedIdRef.current;
     const anchorBefore = selectionAnchorIdRef.current;
@@ -2949,6 +2992,9 @@ export function App() {
                     return (
                       <NodeRow
                         narrow={narrowLayout}
+                        mobileEditing={compactLayout}
+                        canIndent={Boolean(compactLayout && selectedId === nodeId && flatState &&
+                          getIndentTargetId(flatState, visibleIds, nodeId))}
                         renderTitle={renderTitle}
                         node={node}
                         depth={depth}

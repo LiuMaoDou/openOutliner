@@ -192,6 +192,116 @@ def check_selected_outline_actions(page, selection, translation_route):
     expect(page.get_by_role("textbox", name="Workspace title")).to_have_value("Prepare the handouts.")
 
 
+def check_mobile_toolbar(browser, base, node, last):
+    with browser.new_context(service_workers="block", viewport={"width": 390, "height": 710},
+                             is_mobile=True, has_touch=True) as context:
+        page = context.new_page()
+        page.goto(base)
+        row = page.locator(f'[data-node-id="{node["id"]}"]')
+        editor = row.locator("textarea.nodeTitle")
+        bar = page.get_by_role("toolbar", name="大纲编辑")
+        indent = bar.get_by_role("button", name="缩进")
+        outdent = bar.get_by_role("button", name="提升")
+        row.locator(".nodeTitlePreview").wait_for()
+        expect(bar).to_have_count(0)
+        # Isolate this browser's changes from the other smoke checks.
+        page.route("**/api/sync**", lambda route: route.abort())
+        row.locator(".nodeTitlePreview").tap()
+        expect(editor).to_be_focused()
+        expect(outdent).to_be_disabled()
+        editor.evaluate("el => el.setSelectionRange(0, 4)")
+        indent.tap()
+        expect(row).to_have_css("--depth", "1")
+        expect(indent).to_be_disabled()
+        expect(editor).to_be_focused()
+        assert editor.evaluate("el => [el.selectionStart, el.selectionEnd]") == [0, 4]
+        outdent.tap()
+        expect(row).to_have_css("--depth", "0")
+        expect(editor).to_be_focused()
+        expect(page.locator(".markdownContextMenu")).to_have_count(0)
+        bar.get_by_role("button", name="Bold").tap()
+        title = node["title"]
+        expect(editor).to_have_value(f"**{title[:4]}**{title[4:]}")
+        bar.get_by_role("button", name="Bold").tap()
+        expect(editor).to_have_value(title)
+        bar.get_by_role("button", name="Text color").tap()
+        bar.get_by_role("button", name="Blue text").tap()
+        expect(editor).to_have_value("{{color:blue}}" + title[:4] + "{{/color}}" + title[4:])
+        expect(editor).to_be_focused()
+        # Tapping a different row at the scroll limit must survive the focus handoff.
+        final = page.locator(f'[data-node-id="{last["id"]}"]')
+        final.locator(".nodeTitlePreview").tap()
+        expect(final.locator("textarea")).to_be_focused()
+        # Emulate an overlay keyboard without shrinking the layout viewport.
+        page.evaluate("""() => {
+          Object.defineProperty(visualViewport, 'height', {value: 410, configurable: true})
+          visualViewport.dispatchEvent(new Event('resize'))
+        }""")
+        page.wait_for_function("""() => {
+          const bar = document.querySelector('.mobileEditToolbar').getBoundingClientRect()
+          return Math.abs(bar.bottom - 410) < 1 &&
+            document.activeElement.getBoundingClientRect().bottom < bar.top
+        }""")
+        page.screenshot(path=str(ARTIFACTS / "mobile-toolbar.png"))
+        # Every Enter must move focus before the next keystroke, including
+        # while the new row is transitioning from a temporary to a saved ID.
+        final.locator("textarea").evaluate("el => el.setSelectionRange(el.value.length, el.value.length)")
+        grid = page.locator(".contentGrid")
+        previous = grid.evaluate("el => el.scrollTop")
+        for i in range(6):
+            page.keyboard.press("Enter")
+            page.keyboard.insert_text(f"第{i}行")
+            expect(page.locator("textarea.nodeTitle:focus")).to_have_value(f"第{i}行")
+            page.wait_for_function("""prev => document.querySelector('.contentGrid').scrollTop > prev &&
+              document.activeElement.getBoundingClientRect().bottom <
+                document.querySelector('.mobileEditToolbar').getBoundingClientRect().top""", arg=previous)
+            previous = grid.evaluate("el => el.scrollTop")
+        # The selection can move inside a long title without a resize or an edit.
+        editor = page.locator("textarea.nodeTitle:focus")
+        editor.fill("\n".join(f"第{i:02}行" for i in range(34)))
+        editor.press("Shift+Enter")
+        page.wait_for_function("""() => document.activeElement.getBoundingClientRect().bottom <
+          document.querySelector('.mobileEditToolbar').getBoundingClientRect().top""")
+        for start in [0, 145, 55]:
+            editor.evaluate("(el, start) => el.setSelectionRange(start, start + 4)", start)
+            page.wait_for_function("""() => {
+              const text = document.querySelector('.nodeTitleMeasure').firstChild
+              const editor = document.activeElement
+              const range = document.createRange()
+              range.setStart(text, editor.selectionStart)
+              range.setEnd(text, editor.selectionEnd)
+              const line = range.getBoundingClientRect()
+              return line.top >= 0 && line.bottom < document.querySelector('.mobileEditToolbar').getBoundingClientRect().top
+            }""")
+        editor.blur()
+        expect(bar).to_have_count(0)
+        print("PASS mobile editing, hierarchy, color, repeated Enter and selection above the keyboard", flush=True)
+
+
+def check_mobile_branch_move(browser, base, parent):
+    # Lifting the first child after a large branch moves it outside the virtual window.
+    children = [request(base, "/api/nodes", {"parentId": parent["id"], "title": f"Child {i}"})
+                for i in range(60)]
+    with browser.new_context(viewport={"width": 390, "height": 720}, is_mobile=True,
+                             has_touch=True, service_workers="block") as context:
+        page = context.new_page()
+        page.goto(base)
+        row = page.locator(f'[data-node-id="{children[0]["id"]}"]')
+        row.locator(".nodeTitlePreview").tap()
+        editor = row.locator("textarea")
+        editor.evaluate("el => el.setSelectionRange(1, 4)")
+        bar = page.get_by_role("toolbar", name="大纲编辑")
+        bar.get_by_role("button", name="提升").tap()
+        expect(row).to_have_css("--depth", "0")
+        expect(editor).to_be_focused()
+        page.set_viewport_size({"width": 844, "height": 390})
+        bar.get_by_role("button", name="缩进").tap()
+        expect(row).to_have_css("--depth", "1")
+        expect(editor).to_be_focused()
+        assert editor.evaluate("el => [el.selectionStart, el.selectionEnd]") == [1, 4]
+        print("PASS mobile branch move across the virtual window and rotation", flush=True)
+
+
 def check_append(browser, base, last):
     # Delay the real data lock so typing into the optimistic row is deterministic.
     with browser.new_context(service_workers="block", viewport={"width": 390, "height": 800},
@@ -270,6 +380,7 @@ def run():
                 with sync_playwright() as p:
                     browser = p.chromium.launch(executable_path=os.getenv("OO_CHROMIUM_PATH"))
                     try:
+                        check_mobile_toolbar(browser, base, nodes[1], selection[-1])
                         check_append(browser, base, selection[-1])
                         for theme in ["light", "dark"]:
                             context = browser.new_context(viewport={"width": 1440, "height": 1000},
@@ -601,6 +712,7 @@ def run():
                             finally:
                                 context.tracing.stop(path=str(ARTIFACTS / f"trace-{theme}.zip"))
                                 context.close()
+                        check_mobile_branch_move(browser, base, nodes[0])
                     finally:
                         browser.close()
             finally:
