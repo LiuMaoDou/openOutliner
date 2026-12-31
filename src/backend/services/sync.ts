@@ -7,7 +7,7 @@ import { MAX_SYNC_CHANGES } from "../shared/uploadLimits.js";
 import { tables, rowKey, snapshot, mergeChanges, applySnapshotChanges, SyncConflict, type Change, type Table } from "../shared/sync.js";
 
 const row = z.record(z.string(), z.union([z.string(), z.number().finite(), z.null()]));
-const payload = z.object({ changes: z.array(z.object({ table: z.enum(tables), key: z.string(), before: row.nullable(), after: row.nullable() })).max(MAX_SYNC_CHANGES) });
+const payload = z.object({ deviceId: z.string().uuid().optional(), changes: z.array(z.object({ table: z.enum(tables), key: z.string(), before: row.nullable(), after: row.nullable() })).max(MAX_SYNC_CHANGES) });
 export class SyncService {
   private revisions = new RevisionWindow();
   private lastPull?: { token: string; revision: string };
@@ -50,8 +50,20 @@ export class SyncService {
   incremental(full: FullEnvelope, baseRevision?: string | null) {
     return this.revisions.response(full, baseRevision);
   }
+  deletions() {
+    this.db.exec("SAVEPOINT deletion_log")
+    try {
+      const revision = this.pull().revision
+      const removals = this.db.prepare("SELECT * FROM sync_deletions").all()
+      this.db.exec("RELEASE deletion_log")
+      return { revision, removals }
+    } catch (error) {
+      this.db.exec("ROLLBACK TO deletion_log; RELEASE deletion_log")
+      throw error
+    }
+  }
   push(input: unknown) {
-    const { changes } = payload.parse(input);
+    const { changes, deviceId } = payload.parse(input);
     const columnsByTable = new Map<Table, string[]>();
     for (const change of changes) {
       let columns = columnsByTable.get(change.table);
@@ -73,6 +85,19 @@ export class SyncService {
       }
       try { applySnapshotChanges(this.db, current, merged); }
       catch (error) { throw new SyncConflict(current, [error instanceof Error ? error.message : "数据关联冲突"]); }
+      // Compare committed identities, not SQL DELETE statements: the checked
+      // replacement path also temporarily deletes unchanged rows.
+      if (changes.some(change => !change.after && (change.table === "nodes" || change.table === "workspaces"))) {
+        const record = this.db.prepare(`INSERT INTO sync_deletions
+          (object_type, object_id, created_at, removed_at, device_id, source) VALUES (?, ?, ?, ?, ?, 'sync')`)
+        const now = new Date().toISOString()
+        for (const table of ["workspaces", "nodes"] as const) {
+          const remaining = new Set(merged[table].map(row => row.id))
+          for (const row of current[table]) {
+            if (!remaining.has(row.id)) record.run(table, row.id, row.created_at, now, deviceId ?? "legacy")
+          }
+        }
+      }
       const result = this.pull();
       this.db.exec("COMMIT;");
       return result;

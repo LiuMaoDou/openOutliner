@@ -16,7 +16,8 @@ import { backupBeforeSync, removedSystemWorkspaceNames, type SnapshotBackup } fr
 
 import { appendCopies, readCopies, readCopy, type ConflictCopy } from "./conflictArchive"
 import { checkReview, resolveFields, type Review, type Side } from "./conflictReview"
-interface Conflict { current: Snapshot; conflicts: string[]; id?: string; canMerge?: boolean }
+import { deletionPlan, restoreSelected, verifiedMerge, type DeletionLog } from "./deletionReview"
+interface Conflict { removal?: boolean; current: Snapshot; conflicts: string[]; id?: string; canMerge?: boolean }
 interface Saved { detached?: boolean; bytes: Uint8Array; base: Snapshot; revision: string; conflict?: Conflict; backups: SnapshotBackup[]; schemaVersion?: number }
 import { canonicalSnapshot, type FullEnvelope, type SyncEnvelope } from "../backend/shared/syncProtocol.js";
 import { waitForOutlineIdle } from "./scrollIdle"
@@ -472,6 +473,17 @@ export async function localRequest<T>(path: string, method = "GET", body?: unkno
   }
 }
 let timer: ReturnType<typeof setTimeout> | undefined;
+function deviceId() {
+  const key = "openoutliner-device-id"
+  try {
+    const id = localStorage.getItem(key)
+    if (id && /^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/i.test(id)) return id
+    const next = crypto.randomUUID()
+    localStorage.setItem(key, next)
+    return next
+  } catch { return undefined }
+}
+
 function schedule() { clearTimeout(timer); timer = setTimeout(() => void synchronize("background"), 700); }
 let syncingHere = false;
 let reconnectQueued = false;
@@ -509,17 +521,21 @@ export async function synchronize(trigger: "background" | "reconnect" | "immedia
         }
         const state = await read();
         if (!state) return undefined;
-        if (state.detached || state.conflict) return { paused: true } as const;
+        if (state.detached || state.conflict) return { paused: true, conflict: !state.detached && state.conflict } as const;
         const { changes, data } = await runDatabase("prepare", state.bytes, state.base);
         return { paused: false, base: state.base, revision: state.revision, changes, data: data ?? state.base } as const;
       });
-      if (sent?.paused) { await refreshStatus(); return; }
+      if (sent?.paused) {
+        if (sent.conflict) await reconcileDeletions(sent.conflict, trigger === "background")
+        await refreshStatus()
+        return
+      }
       // The browser can report offline while the sync endpoint is reachable.
       const changes = sent?.changes ?? [];
       if (changes.length > MAX_SYNC_CHANGES) throw new Error("待同步记录超过 100000 条，本机数据已保留。请先下载恢复备份。");
       report({ text: "正在同步…", error: undefined });
       assertActive();
-      const response = await network(changes.length ? "POST" : "GET", changes.length ? { changes } : undefined, sent?.revision).catch(error => {
+      const response = await network(changes.length ? "POST" : "GET", changes.length ? { changes, deviceId: deviceId() } : undefined, sent?.revision).catch(error => {
         cloudReachable = false;
         throw error;
       });
@@ -565,8 +581,8 @@ export async function synchronize(trigger: "background" | "reconnect" | "immedia
         const result = await runDatabase("apply", state?.bytes, remote.data, sent?.data, changes);
         if (result.conflicts) {
           if (!state) throw new Error(result.conflicts.join(" "));
-          await captureConflict(state, remote.data, result.conflicts);
-          return false;
+          await captureConflict(state, remote.data, result.conflicts, false, result.removal);
+          return state.conflict;
         }
         remoteChanged = !!result.bytes;
         const bytes = result.bytes ?? state?.bytes;
@@ -583,7 +599,10 @@ export async function synchronize(trigger: "background" | "reconnect" | "immedia
         publishLocalStatus(committed, result.pending);
         return true;
       });
-      if (!applied) await refreshStatus();
+      if (applied !== true) {
+        if (applied) await reconcileDeletions(applied, false)
+        await refreshStatus()
+      }
       if (remoteChanged) {
         channel?.postMessage("changed");
         // The first mount already fetches the initial workspace and reminders.
@@ -686,14 +705,60 @@ function keepPair(current: Snapshot, reasons: string[], archive: ReturnType<type
   return { id, copies }
 }
 
-async function captureConflict(state: Saved, current: Snapshot, conflicts: string[], canMerge = false) {
+async function captureConflict(state: Saved, current: Snapshot, conflicts: string[], canMerge = false, removal?: boolean) {
   if (state.conflict?.id) return
   const { db, sql } = await openLocal(state.bytes)
   try {
     const { id, copies } = keepPair(current, conflicts, exportNativeArchive(sql))
-    state.conflict = { id, current, conflicts, canMerge }
+    state.conflict = { id, current, conflicts, canMerge, removal }
     await save(state, undefined, copies)
   } finally { db.close() }
+}
+
+let reviewedDeletion: string | undefined
+
+// Called with the sync lock only. Offline clients may have persisted this
+// conflict before receipts existed. Never wait for HTTP under the data lock.
+async function reconcileDeletions(conflict: Conflict, background: boolean) {
+  const removal = conflict.removal ?? conflict.conflicts[0]?.startsWith("云端快照缺少本机已有的")
+  if (!conflict.id || conflict.canMerge || !removal ||
+      (background && reviewedDeletion === conflict.id)) return
+  const response = await fetch("/api/sync/deletions", { cache: "no-store", signal: AbortSignal.timeout(12000) })
+  if (response.status === 401) { report({ needsLogin: true }); return }
+  if (!response.ok) return
+  const log: DeletionLog = await response.json()
+  if (!Array.isArray(log.removals) || !log.revision) return
+  const sameRevision = await digestSnapshot(canonicalSnapshot(conflict.current)) === log.revision
+  const cloud = sameRevision ? conflict.current : (await pullRecovery())?.data
+  if (!cloud || !cloud.workspaces.length || await digestSnapshot(canonicalSnapshot(cloud)) !== log.revision) return
+  const unsafe = () => status.localSaveError || pendingLocalWrites || journal.list().some(item => !item.archived) || creations.list().length
+  const resolved = await locked(async () => {
+    assertActive()
+    const state = await read()
+    if (!state || state.detached || state.conflict?.id !== conflict.id || unsafe()) return false
+    const { db, sql } = await openLocal(state.bytes)
+    try {
+      const archive = exportNativeArchive(sql)
+      const result = await verifiedMerge(state.base, archive.local, cloud, log, digestSnapshot)
+      if (!result) { reviewedDeletion = conflict.id; return false }
+      const original = await readCopy(await store(), { id: conflict.id!, side: "local" })
+      const remote = await readCopy(await store(), { id: conflict.id!, side: "cloud" })
+      const copies: ConflictCopy[] = []
+      if (!sameRevision || !remote || !original || changesBetween(original.data, archive.local).length) {
+        copies.push(...keepPair(cloud, ["已核对删除记录，保留同步前后的版本。"], archive).copies)
+      }
+      replaceSnapshot(sql, result.merged)
+      if (unsafe()) return false
+      await save({ ...state, bytes: db.export(), base: cloud, revision: log.revision, conflict: undefined }, undefined, copies, !result.pending)
+      if (result.pending) schedule()
+      return true
+    } finally { db.close() }
+  })
+  if (resolved) {
+    report({ needsLogin: false, error: undefined })
+    changed()
+    window.dispatchEvent(new Event("outliner-sync"))
+  }
 }
 
 export async function conflictRecords() {
@@ -706,13 +771,14 @@ export async function conflictRecords() {
     try {
       const { id, current, conflicts, canMerge } = state.conflict
       review = { id, cloud: current, base: state.base, local: snapshot(sql),
-        reasons: conflicts, canMerge: !!canMerge && !state.detached }
+        reasons: conflicts, detached: state.detached, canMerge: !!canMerge && !state.detached }
     } finally { db.close() }
   }
   return { review, copies }
 }
 
-export async function resolveConflict(review: Review, choice: Side | ReadonlyMap<string, Side>) {
+type RemovalChoice = { restore: ReadonlySet<string> }
+export async function resolveConflict(review: Review, choice: Side | ReadonlyMap<string, Side> | RemovalChoice) {
   await flushAllNodeDrafts()
   await locked(async () => {
     const state = await read();
@@ -736,8 +802,18 @@ export async function resolveConflict(review: Review, choice: Side | ReadonlyMap
         throw new Error("恢复副本缺少云端系统工作区，不能覆盖云端。");
       }
       if (choice !== "local") {
-        if (choice !== "cloud" && (!state.conflict.canMerge || state.detached)) throw new Error("请核对整套数据。")
-        const target = choice === "cloud" ? cloud : resolveFields(review, choice)
+        let target = cloud
+        if (choice !== "cloud") {
+          if (state.detached) throw new Error("请核对整套数据。")
+          if ("restore" in choice) {
+            const plan = deletionPlan(review)
+            if (!plan) throw new Error("此冲突不能逐项处理，请重新核对。")
+            target = restoreSelected(plan.source, plan.merged, choice.restore, true)
+          } else {
+            if (!state.conflict.canMerge) throw new Error("请核对整套数据。")
+            target = resolveFields(review, choice)
+          }
+        }
         replaceSnapshot(sql, target)
         state.bytes = db.export()
       }
@@ -926,6 +1002,31 @@ export async function downloadBackup(index: number, expectedDate: string) {
   if (!backup || backup.date !== expectedDate) throw new Error("备份列表已更新，请重新打开备份面板后选择版本。");
   const blob = encodeRecovery({ format: "openoutliner-recovery-v1", local: backup.data, outlineHistory: backup.outlineHistory });
   await saveLocalFile(blob, `openoutliner-backup-${index + 1}.json`);
+}
+
+export async function restoreConflictItems(info: ConflictCopy["conflict"], picks: ReadonlySet<string>) {
+  await flushAllNodeDrafts()
+  await locked(async () => {
+    assertActive()
+    const state = await read()
+    if (!state || state.detached || state.conflict) throw new Error("请先处理当前同步冲突。")
+    const copy = await readCopy(await store(), info)
+    if (!copy || !picks.size) throw new Error("请选择可恢复的记录。")
+    const { db, sql } = await openLocal(state.bytes)
+    try {
+      const archive = exportNativeArchive(sql)
+      const target = restoreSelected(copy.data, archive.local, picks)
+      if (!changesBetween(archive.local, target).length) throw new Error("所选内容已存在，未覆盖当前版本。")
+      replaceSnapshot(sql, target)
+      state.bytes = db.export()
+      state.backups.push({ date: new Date().toISOString(), data: archive.local, outlineHistory: archive.outlineHistory })
+      await save(state)
+    } finally { db.close() }
+  })
+  await refreshStatus()
+  changed()
+  window.dispatchEvent(new Event("outliner-sync"))
+  schedule()
 }
 
 export async function downloadConflictCopy(info: ConflictCopy["conflict"] & { date: string }) {

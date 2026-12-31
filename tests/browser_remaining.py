@@ -791,6 +791,83 @@ def failed_attachment_cannot_replace_archive(browser, base, first, second):
         context.close()
 
 
+def deletion_check(browser, base):
+    import urllib.request
+    from browser_smoke import READ_STATE
+
+    workspace = request(base, '/api/workspaces', {'name': 'Removed branch'})
+    nodes = [request(base, '/api/nodes', {'parentId': workspace['rootNodeId'], 'title': title})
+             for title in ['Restore just this', 'Leave archived']]
+    contexts = [browser.new_context(service_workers='block') for _ in range(3)]
+
+    def sync(page):
+        page.context.set_offline(False)
+        page.evaluate("""async () => {
+          await navigator.locks.request('openoutliner-sync', () => {})
+          window.dispatchEvent(new Event('online'))
+          await navigator.locks.request('openoutliner-sync', () => {})
+        }""")
+        return page.evaluate(READ_STATE)
+
+    try:
+        paused, normal, edited = [c.new_page() for c in contexts]
+        for page in (paused, normal, edited):
+            page.goto(base)
+            switch(page, workspace, nodes[0])
+            sync(page)
+            page.context.set_offline(True)
+        target = row(edited, nodes[1])
+        target.locator('.nodeTitlePreview').click()
+        edited.evaluate("""() => {window.saved = new Promise(resolve =>
+          window.addEventListener('outliner-draft-saved', () => resolve(true), {once:true}))}""")
+        target.locator('textarea.nodeTitle').fill('Unsynced edit')
+        target.locator('textarea.nodeTitle').blur()
+        edited.evaluate("() => window.saved")
+        with urllib.request.urlopen(urllib.request.Request(
+                base + '/api/workspaces/' + workspace['id'], method='DELETE')) as r:
+            assert r.status == 200
+        cloud = request(base, '/api/sync')
+        state = sync(normal)
+        assert not state.get('conflict') and state['revision'] == cloud['revision']
+        # Simulate upgrading from a server without a log. The pending pair
+        # must survive restart and a newer server revision.
+        paused.route('**/api/sync/deletions', lambda route: route.fulfill(status=404))
+        assert sync(paused).get('conflict')
+        paused.unroute('**/api/sync/deletions')
+        request(base, '/api/workspaces', {'name': 'New on another device'})
+        paused.reload()
+        paused.locator('#sidebar-system-workspaces').wait_for()
+        state = sync(paused)
+        assert not state.get('conflict') and state['revision'] == request(base, '/api/sync')['revision']
+        assert sync(edited).get('conflict')
+        edited.get_by_role('button', name='冲突记录', exact=True).click()
+        expect(edited.locator('.recoveryItems')).to_contain_text('Unsynced edit')
+        edited.locator('.recoveryItems label').filter(has_text='Unsynced edit').click()
+        edited.once('dialog', lambda dialog: dialog.accept())
+        edited.get_by_text('合并并保留所选').click()
+        expect(edited.locator('.conflictPage [role=status]')).to_contain_text('已合并')
+        assert not sync(edited).get('conflict')
+        current = request(base, '/api/sync')['data']
+        assert not any(n['id'] == nodes[0]['id'] for n in current['nodes'])
+        assert any(n['title'] == 'Unsynced edit' for n in current['nodes'])
+        sync(normal)
+        normal.get_by_role('button', name='冲突记录', exact=True).click()
+        normal.get_by_text('历史记录 · 1').click()
+        normal.get_by_text('从本机版本逐项恢复').click()
+        normal.locator('.recoveryItems label').filter(has_text='Restore just this').click()
+        normal.once('dialog', lambda dialog: dialog.accept())
+        normal.get_by_text('恢复所选').click()
+        expect(normal.locator('.conflictPage [role=status]')).to_contain_text('已恢复')
+        assert not sync(normal).get('conflict')
+        data = request(base, '/api/sync')['data']
+        assert any(n['title'] == 'Restore just this' for n in data['nodes'])
+        assert any(n['title'] == 'Unsynced edit' for n in data['nodes'])
+        assert any(w['name'] == 'New on another device' for w in data['workspaces'])
+    finally:
+        for context in contexts:
+            context.close()
+
+
 def offline_replica_check(browser, base):
     workspace = request(base, '/api/workspaces', {'name': 'Independent devices'})
     nodes = [request(base, '/api/nodes', {'parentId': workspace['rootNodeId'], 'title': f'Original {i}'})
@@ -1147,6 +1224,8 @@ def run():
                         print('PASS transient storage startup, draft failure isolation, and atomic recovery', flush=True)
                         system_drop_check(browser, base)
                         print('PASS offline outline drops onto all System lists', flush=True)
+                        deletion_check(browser, base)
+                        print('PASS verified deletions, paused replica upgrade, edit conflicts and selective recovery', flush=True)
                         offline_replica_check(browser, base)
                         print('PASS three offline devices, atomic conflict and recovery backup', flush=True)
                         mobile_touch_check(browser, base)

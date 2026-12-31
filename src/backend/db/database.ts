@@ -1,3 +1,4 @@
+import { installDeletionLog } from "./deletions.js"
 import { migrate } from "../shared/schema.js";
 import { mkdirSync } from "node:fs";
 import { dirname, resolve } from "node:path";
@@ -21,6 +22,7 @@ export function openDatabase(dbPath = getDefaultDbPath()): OpenOutlinerDb {
   }
   try {
     migrate(db);
+    installDeletionLog(db)
     return db;
   } catch (error) {
     db.close();

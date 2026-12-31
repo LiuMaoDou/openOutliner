@@ -113,3 +113,13 @@
   .conflictPage button { min-height: 40px; padding: 7px 10px; }
   .conflictPair { grid-template-columns: minmax(0, 1fr); }
 }
+
+.recoveryItems label {
+  display: flex;
+  align-items: center;
+  min-height: 44px;
+  gap: 10px;
+  cursor: pointer;
+}
+.recoveryItems input[type="checkbox"] { flex: none; width: 18px; height: 18px; }
+.recoveryItems button { margin: 10px 8px 0 0; }

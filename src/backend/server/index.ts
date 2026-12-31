@@ -74,6 +74,10 @@ async function routeApi(req: IncomingMessage, res: ServerResponse): Promise<void
   const path = url.pathname;
   const method = req.method ?? "GET";
 
+  if (method === "GET" && path === "/api/sync/deletions") {
+    sendJson(res, sync.deletions())
+    return
+  }
   if (method === "POST" && path === "/api/sync/uploads") {
     sendJson(res, syncUploads.start(await readJson(req)), 201); return;
   }

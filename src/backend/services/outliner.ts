@@ -526,6 +526,11 @@ export class OutlinerService {
     return this.getWorkspace(id);
   }
 
+  // The same service runs against browser replicas, which do not issue receipts.
+  private tracksDeletions() {
+    return !!this.db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='sync_deletions'").get()
+  }
+
   deleteWorkspace(id: string): { deleted: string } {
     const systemWorkspace = getSystemWorkspace(id)
     if (systemWorkspace) throw new ValidationError(`${systemWorkspace.name} is a built-in list and cannot be deleted.`)
@@ -538,6 +543,14 @@ export class OutlinerService {
         SELECT child.id FROM workspaces child
         JOIN workspace_subtree parent ON child.parent_workspace_id = parent.id
       )`;
+      if (this.tracksDeletions()) {
+        this.db.prepare(`${deletingWorkspaces}
+          INSERT INTO sync_deletions (object_type, object_id, created_at, removed_at, device_id, source)
+          SELECT 'workspaces', id, created_at, ?, 'server', 'server' FROM workspaces WHERE id IN workspace_subtree
+          UNION ALL
+          SELECT 'nodes', id, created_at, ?, 'server', 'server' FROM nodes WHERE workspace_id IN workspace_subtree`
+        ).run(id, now, now)
+      }
       // Older moves left trashed outlines linked to parents in another workspace.
       this.db.prepare(`${deletingWorkspaces}
         UPDATE nodes AS deleted
@@ -1127,6 +1140,10 @@ export class OutlinerService {
       const row = this.db.prepare("SELECT COUNT(*) AS count FROM nodes WHERE deleted_at IS NOT NULL").get() as Row;
       const deletedCount = Number(row.count);
       if (!deletedCount) return { deletedCount: 0 };
+      if (this.tracksDeletions()) {
+        this.db.prepare(`INSERT INTO sync_deletions (object_type, object_id, created_at, removed_at, device_id, source)
+          SELECT 'nodes', id, created_at, ?, 'server', 'server' FROM nodes WHERE deleted_at IS NOT NULL`).run(timestamp())
+      }
       // History snapshots must not resurrect permanently removed content.
       this.db.exec(`
         DELETE FROM outline_history WHERE workspace_id IN (

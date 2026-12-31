@@ -411,7 +411,7 @@ export const databaseTasks = {
       }
       if (current) {
         const conflicts = incomingRemovalConflicts(current, merged)
-        if (conflicts.length) return { conflicts }
+        if (conflicts.length) return { conflicts, removal: true }
         if (!changesBetween(current, merged).length) {
           return { pending: changesBetween(remote, current).length }
         }

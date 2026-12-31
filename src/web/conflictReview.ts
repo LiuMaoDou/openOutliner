@@ -8,6 +8,7 @@ export interface Review {
   cloud: Snapshot
   base: Snapshot
   reasons: string[]
+  detached?: boolean
   canMerge: boolean
 }
 
