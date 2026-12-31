@@ -4,7 +4,7 @@ import { RECOVERY_CAPACITY_LABEL } from "./recoveryFile";
 import { CircleAlert, Database, FileDown, Upload, X } from "lucide-react";
 import { createPortal } from "react-dom";
 import { useEffect, useId, useLayoutEffect, useRef, useState, useSyncExternalStore, type CSSProperties } from "react";
-import { compareRecovery, downloadEditorDrafts, enterRecovery, pendingCreationList, recoverPendingCreations, downloadBackup, recoveryVersions, downloadRecovery, pendingEditorDrafts, resolveEditorDraft, getSyncStatus, restoreRecovery, signIn, subscribeSync } from "./offline";
+import { compareRecovery, downloadEditorDrafts, enterRecovery, pendingCreationList, recoverPendingCreations, downloadBackup, recoveryVersions, downloadRecovery, pendingEditorDrafts, resolveEditorDraft, getSyncStatus, restoreRecovery, signIn, subscribeSync, synchronize } from "./offline";
 
 export function SyncPanel({ embedded = false, compact = false, onConflicts }: {
   onConflicts?: () => void;
@@ -163,6 +163,8 @@ export function SyncPanel({ embedded = false, compact = false, onConflicts }: {
         </div>}
         {(status.conflict || !!status.draftConflicts?.length) && onConflicts && <div>
           <p>{status.conflict ? "同步已暂停。请核对本机和云端版本。" : "编辑草稿与当前内容不一致。"}</p>
+          {status.canRecheckDeletions && !status.needsLogin &&
+            <button disabled={busy} onClick={() => void act(() => synchronize("reconnect"))}>重新核对并同步</button>}
           <button disabled={busy} onClick={() => { closePanel(); onConflicts(); }}>查看冲突记录</button>
         </div>}
         {Boolean(status.pendingCreations) && <div>

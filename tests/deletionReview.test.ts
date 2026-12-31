@@ -25,6 +25,101 @@ const plan = (base: Snapshot, local: Snapshot, cloud: Snapshot) =>
   deletionPlan({ base, local, cloud, reasons: [], canMerge: true })!
 
 describe("server deletion receipts and offline review", () => {
+  it("accepts insertion above a purged sibling but never drops edits to that sibling", async () => {
+    const { db, base, service, sub, second, log } = fixture()
+    try {
+      const phone = service.createNode({ parentId: sub.rootNodeId, title: "Inserted", position: 1 })
+      const local = snapshot(db)
+      replaceSnapshot(db, base)
+      service.deleteNode(second.id)
+      service.emptyRecycleBin()
+      const cloud = snapshot(db)
+      const result = await verifiedMerge(base, local, cloud, log(), digest)
+      expect(changesBetween(cloud, result!.merged)).toMatchObject([{ after: { id: phone.id } }])
+      const sibling = local.nodes.find(row => row.id === second.id)!
+      sibling.position = 3
+      expect(await verifiedMerge(base, local, cloud, log(), digest)).toBeUndefined()
+      sibling.position = 2
+      sibling.body = "Still needed"
+      expect(await verifiedMerge(base, local, cloud, log(), digest)).toBeUndefined()
+    } finally { db.close() }
+  })
+
+  it("ignores timestamps from old workspace selection but protects real renames", async () => {
+    const { db, service, workspace, base, log, keep } = fixture()
+    try {
+      service.updateWorkspace(workspace.id, { name: workspace.name })
+      expect(changesBetween(base, snapshot(db))).toEqual([])
+      const phone = service.createNode({ parentId: keep.rootNodeId, title: "New during pause" })
+      const local = snapshot(db)
+      const old = local.workspaces.find(row => row.id === workspace.id)!
+      old.updated_at = "2030-01-01T00:00:00Z"
+      local.nodes.find(row => row.id === workspace.rootNodeId)!.updated_at = old.updated_at
+      replaceSnapshot(db, base)
+      service.deleteWorkspace(workspace.id)
+      const cloud = snapshot(db)
+      const result = await verifiedMerge(base, local, cloud, log(), digest)
+      expect(changesBetween(cloud, result!.merged)).toMatchObject([{ after: { id: phone.id } }])
+      old.name = "Changed on phone"
+      expect(await verifiedMerge(base, local, cloud, log(), digest)).toBeUndefined()
+    } finally { db.close() }
+  })
+
+  it("uploads new phone branches and metadata once alongside newer cloud edits after a pause", async () => {
+    const { db, base, service, keep, workspace, other, sync, log } = fixture()
+    try {
+      const phone = service.createNode({ parentId: keep.rootNodeId, title: "Phone", body: "Offline" })
+      const child = service.createNode({ parentId: phone.id, title: "Child" })
+      service.setNodeTag(child.id, "mobile")
+      const extra = service.createWorkspace("New on phone", undefined, null, keep.id)
+      const note = service.createNode({ parentId: extra.rootNodeId, title: "New workspace note" })
+      const local = snapshot(db)
+      replaceSnapshot(db, base)
+      service.deleteWorkspace(workspace.id)
+      service.updateNode(other.id, { title: "New on desktop" })
+      const desktop = service.createNode({ parentId: keep.rootNodeId, title: "Desktop" })
+      const cloud = snapshot(db)
+      const plan = await verifiedMerge(base, local, cloud, log(), digest)
+      expect(plan).toBeDefined()
+      const changes = changesBetween(cloud, plan!.merged)
+      expect(changes.length).toBe(plan!.pending)
+      expect(changes.every(change => !change.before && change.after)).toBe(true)
+      expect(plan!.merged.nodes.find(n => n.id === phone.id)?.position).toBe(desktop.position + 1)
+      expect(local.nodes.find(n => n.id === phone.id)?.position).toBe(phone.position)
+      service.updateNode(other.id, { body: "Cloud change during upload" })
+      const uploaded = sync.push({ changes })
+      expect(sync.push({ changes }).revision).toBe(uploaded.revision)
+      expect(service.getNode(other.id)).toMatchObject({ title: "New on desktop", body: "Cloud change during upload" })
+      expect(service.getNode(child.id).parentId).toBe(phone.id)
+      expect(service.getNode(phone.id).body).toBe("Offline")
+      expect(service.getNode(note.id).workspaceId).toBe(extra.id)
+      expect(service.getNode(desktop.id).title).toBe("Desktop")
+      expect(uploaded.data.node_tags.some(row => row.node_id === child.id)).toBe(true)
+      expect(uploaded.data.workspaces.some(row => row.id === workspace.id)).toBe(false)
+      expect(uploaded.data.nodes.filter(row => row.id === phone.id)).toHaveLength(1)
+    } finally { db.close() }
+  })
+
+  it("does not treat a missing baseline row, a reused ID or an orphan as a safe addition", async () => {
+    const { db, service, base, log, workspace, first, keep } = fixture()
+    try {
+      const added = service.createNode({ parentId: keep.rootNodeId, title: "Pending" })
+      const local = snapshot(db)
+      service.createNode({ parentId: first.id, title: "Needs deleted ancestor" })
+      const orphan = snapshot(db)
+      replaceSnapshot(db, base)
+      service.deleteWorkspace(workspace.id)
+      const cloud = snapshot(db)
+      expect(await verifiedMerge(base, local, cloud, { ...log(), removals: [] }, digest)).toBeUndefined()
+      expect(await verifiedMerge(base, orphan, cloud, log(), digest)).toBeUndefined()
+      const collision = log()
+      collision.removals.push({ ...collision.removals[0], object_type: "nodes", object_id: added.id })
+      expect(await verifiedMerge(base, local, cloud, collision, digest)).toBeUndefined()
+      service.createNode({ id: added.id, parentId: keep.rootNodeId, title: "Different cloud content" })
+      expect(await verifiedMerge(base, local, snapshot(db), log(), digest)).toBeUndefined()
+    } finally { db.close() }
+  })
+
   it("records only removed identities, survives a retry and invalidates on reinsertion", async () => {
     const { db, sync, log, base, workspace, service } = fixture()
     try {

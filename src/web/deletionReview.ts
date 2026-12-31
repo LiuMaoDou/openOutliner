@@ -1,4 +1,4 @@
-import { changesBetween, equal, mergeChanges, rowKey, tables, validateTrees, type Row, type Snapshot, type Table } from "../backend/shared/sync.js"
+import { changesBetween, equal, mergeChanges, rowKey, tables, validateTrees, type Change, type Row, type Snapshot, type Table } from "../backend/shared/sync.js"
 import { removedSystemWorkspaceNames } from "../backend/shared/syncSafety.js"
 import type { Review } from "./conflictReview"
 
@@ -22,17 +22,79 @@ export function archivedContent(row: Row) {
   return JSON.stringify(Object.keys(row).sort().filter(k => k !== "position" && k !== "updated_at").map(k => [k, row[k]]))
 }
 
+// Older builds timestamped an unchanged workspace and root on blur.
+function sameContent(before: Row, after: Row) {
+  return equal(before, { ...after, updated_at: before.updated_at })
+}
+
+// Inserting above a sibling also advances its position. Only discount the
+// exact displacement from new siblings, never a move or content change.
+function insertionShifts(local: Row[], original: Map<Row["id"], Row>) {
+  const added = new Map<Row["id"], number>()
+  const shifted = new Set<Row["id"]>()
+  for (const row of [...local].sort((a, b) => Number(a.position) - Number(b.position))) {
+    if (row.deleted_at !== null) continue
+    const before = original.get(row.id), offset = added.get(row.parent_id) ?? 0
+    if (!before) {
+      added.set(row.parent_id, offset + 1)
+    } else if (offset && Number(before.position) + offset === row.position &&
+               sameContent(before, { ...row, position: before.position })) {
+      shifted.add(row.id)
+    }
+  }
+  return shifted
+}
+
+// A phone may have appended to an old, shorter list. Keep the new tail
+// together after the current cloud tail without renumbering desktop rows.
+function rebaseAppends(pending: Change[], local: Snapshot, cloud: Snapshot) {
+  const cloudIds = new Set(cloud.nodes.map(row => row.id))
+  const appends = pending.filter(c => c.table === "nodes" && !c.before &&
+    c.after?.deleted_at === null && c.after.parent_id !== null && !cloudIds.has(c.after.id))
+  if (!appends.length) return
+  const added = new Set(appends.map(c => c.after!.id))
+  const tail = (rows: Row[]) => {
+    const last = new Map<Row["id"], number>()
+    for (const row of rows) {
+      if (row.deleted_at !== null || added.has(row.id)) continue
+      last.set(row.parent_id, Math.max(last.get(row.parent_id) ?? -1, Number(row.position)))
+    }
+    return last
+  }
+  const here = tail(local.nodes), there = tail(cloud.nodes)
+  for (const change of appends) {
+    const row = change.after!, position = Number(row.position)
+    const from = here.get(row.parent_id) ?? -1, to = there.get(row.parent_id) ?? -1
+    if (position > from && to !== from) change.after = { ...row, position: position + to - from }
+  }
+}
+
 export async function verifiedMerge(base: Snapshot, local: Snapshot, cloud: Snapshot, log: DeletionLog,
   digest: (value: string) => Promise<string>) {
-  if (removedSystemWorkspaceNames(local, cloud).length) return
+  if (removedSystemWorkspaceNames(base, cloud).length) return
   const receipts = new Map(log.removals.map(item => [key(item.object_type, item.object_id), item]))
   const verified: Receipt[] = []
+  const shiftedRemovals = new Set<Row["id"]>()
   for (const table of ["workspaces", "nodes"] as const) {
     const original = index(base[table]), remote = index(cloud[table])
+    let shifted: Set<Row["id"]> | undefined
     for (const row of local[table]) {
       if (remote.has(row.id) || (table === "nodes" && row.deleted_at !== null)) continue
       const item = receipts.get(key(table, row.id))
-      if (!item || item.created_at !== row.created_at || !equal(original.get(row.id), row)) return
+      const before = original.get(row.id)
+      // Only the last acknowledged snapshot distinguishes an offline insert
+      // from a remote removal. Never replay a previously deleted ID as new.
+      if (!before) {
+        if (item) return
+        continue
+      }
+      if (!item || item.created_at !== row.created_at) return
+      if (!sameContent(before, row)) {
+        if (table !== "nodes") return
+        shifted ??= insertionShifts(local.nodes, original)
+        if (!shifted.has(row.id)) return
+        shiftedRemovals.add(row.id)
+      }
       if (item.source === "archive") {
         if (!item.archive_digest || await digest(archivedContent(row)) !== item.archive_digest) return
       } else if (item.source !== "server" && item.source !== "sync") return
@@ -42,10 +104,26 @@ export async function verifiedMerge(base: Snapshot, local: Snapshot, cloud: Snap
   // Preserve unrelated edits made while paused. A change to a removed
   // parent or an unacknowledged local deletion needs a separate review.
   try {
-    const pending = changesBetween(base, local)
+    const pending = changesBetween(base, local).filter(({ table, before, after }) => {
+      if (!before || !after || (table !== "nodes" && table !== "workspaces")) return true
+      return !sameContent(before, after) && !(table === "nodes" && shiftedRemovals.has(after.id))
+    })
+    if (pending.length) rebaseAppends(pending, local, cloud)
     const merged = pending.length ? mergeChanges(cloud, pending) : cloud
     const next = changesBetween(cloud, merged)
     if (next.some(change => !change.after || (change.table === "nodes" && change.after.deleted_at !== null))) return
+    // validateTrees checks cycles and workspace boundaries. SQLite normally
+    // checks missing parents, but an orphan must remain reviewable before save.
+    if (next.length) {
+      const nodes = index(merged.nodes), spaces = index(merged.workspaces), folders = index(merged.workspace_folders)
+      for (const { table, after } of next) {
+        if (!after) return
+        if (table === "nodes" && (!spaces.has(after.workspace_id) ||
+            (after.parent_id !== null && !nodes.has(after.parent_id)))) return
+        if (table === "workspaces" && ((after.parent_workspace_id !== null && !spaces.has(after.parent_workspace_id)) ||
+            (after.folder_id !== null && !folders.has(after.folder_id)))) return
+      }
+    }
     validateTrees(merged)
     return { merged, pending: next.length, verified }
   } catch { return }

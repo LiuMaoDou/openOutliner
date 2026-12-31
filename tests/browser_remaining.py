@@ -795,10 +795,13 @@ def deletion_check(browser, base):
     import urllib.request
     from browser_smoke import READ_STATE
 
+    keep = request(base, '/api/workspaces', {'name': 'Surviving phone workspace'})
+    anchor = request(base, '/api/nodes', {'parentId': keep['rootNodeId'], 'title': 'Anchor'})
     workspace = request(base, '/api/workspaces', {'name': 'Removed branch'})
     nodes = [request(base, '/api/nodes', {'parentId': workspace['rootNodeId'], 'title': title})
              for title in ['Restore just this', 'Leave archived']]
-    contexts = [browser.new_context(service_workers='block') for _ in range(3)]
+    contexts = [browser.new_context(service_workers='block', is_mobile=True, has_touch=True),
+                browser.new_context(service_workers='block'), browser.new_context(service_workers='block')]
 
     def sync(page):
         page.context.set_offline(False)
@@ -833,12 +836,52 @@ def deletion_check(browser, base):
         # must survive restart and a newer server revision.
         paused.route('**/api/sync/deletions', lambda route: route.fulfill(status=404))
         assert sync(paused).get('conflict')
-        paused.unroute('**/api/sync/deletions')
+        switch(paused, keep, anchor)
+        paused.set_viewport_size({'width': 390, 'height': 780})
+        row(paused, anchor).locator('.nodeTitlePreview').tap()
+        paused.locator('textarea.nodeTitle:focus').evaluate('el => el.setSelectionRange(el.value.length, el.value.length)')
+        paused.keyboard.press('Enter')
+        paused.keyboard.insert_text('手机暂停期间新增')
+        new_row = paused.locator('.nodeRow:not([data-node-id^="temp-"]):has(textarea.nodeTitle:focus)')
+        expect(new_row.locator('textarea.nodeTitle')).to_have_value('手机暂停期间新增')
+        phone_id = new_row.get_attribute('data-node-id')
+        new_row.locator('textarea.nodeTitle').blur()
+        assert sync(paused).get('conflict')
+        assert not any(n['id'] == phone_id for n in request(base, '/api/sync')['data']['nodes'])
+        desktop = request(base, '/api/nodes', {'parentId': keep['rootNodeId'], 'title': 'Desktop addition'})
         request(base, '/api/workspaces', {'name': 'New on another device'})
-        paused.reload()
-        paused.locator('#sidebar-system-workspaces').wait_for()
+        paused.unroute('**/api/sync/deletions')
+        # Lose the first upload acknowledgement. A retry must preserve the
+        # same phone ID, the other device's addition and both local archives.
+        def drop_ack(route):
+            if route.request.method == 'POST':
+                assert route.fetch().ok
+                route.abort()
+            else:
+                route.continue_()
+        paused.route('**/api/sync?*', drop_ack)
+        with paused.expect_event('requestfailed', predicate=lambda r: '/api/sync?' in r.url and r.method == 'POST', timeout=10000):
+            paused.reload()
+        paused.unroute('**/api/sync?*', drop_ack)
+        paused.locator('#sidebar-system-workspaces').wait_for(state='attached')
         state = sync(paused)
         assert not state.get('conflict') and state['revision'] == request(base, '/api/sync')['revision']
+        current = request(base, '/api/sync')['data']
+        assert [n['title'] for n in current['nodes'] if n['id'] == phone_id] == ['手机暂停期间新增']
+        assert any(n['id'] == desktop['id'] for n in current['nodes'])
+        assert not any(w['id'] == workspace['id'] for w in current['workspaces'])
+        assert paused.evaluate("""id => new Promise(resolve => {
+          const open = indexedDB.open('openoutliner-offline-v1')
+          open.onsuccess = () => {
+            const range = IDBKeyRange.bound('conflict-copy:', 'conflict-copy:\\uffff')
+            const get = open.result.transaction('state').objectStore('state').getAll(range)
+            get.onsuccess = () => {
+              open.result.close()
+              resolve(get.result.length >= 4 && get.result.some(c =>
+                c.data.nodes.some(n => n.id === id && n.title === '手机暂停期间新增')))
+            }
+          }
+        })""", phone_id)
         assert sync(edited).get('conflict')
         edited.get_by_role('button', name='冲突记录', exact=True).click()
         expect(edited.locator('.recoveryItems')).to_contain_text('Unsynced edit')

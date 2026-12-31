@@ -477,6 +477,9 @@ export class OutlinerService {
       ? parentWorkspaceId ? null : hasFolder ? this.normalizeWorkspaceFolderId(input.folderId) : null
       : hasFolder ? this.normalizeWorkspaceFolderId(input.folderId) : workspace.folderId;
     const nextName = hasName ? name ?? workspace.name : workspace.name;
+    // Blurring the workspace switcher submits even when nothing was typed.
+    // Do not turn a selection into an edit to the workspace and its root.
+    if (!hasFolder && !hasParent && nextName === workspace.name) return workspace
     const now = timestamp();
 
     if (hasFolder || hasParent) {

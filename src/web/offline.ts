@@ -23,7 +23,7 @@ import { canonicalSnapshot, type FullEnvelope, type SyncEnvelope } from "../back
 import { waitForOutlineIdle } from "./scrollIdle"
 import { runDatabase } from "./databaseClient"
 import { digestSnapshot } from "./databaseTasks"
-export interface SyncStatus { failure?: ReturnType<typeof diagnose>; detached?: boolean; text: string; pending: number; needsLogin?: boolean; conflict?: string[]; conflictId?: string; error?: string; localSaveError?: string; drafts?: number; archivedDrafts?: number; pendingCreations?: number; draftConflicts?: EditorDraft[]; ready: boolean }
+export interface SyncStatus { failure?: ReturnType<typeof diagnose>; detached?: boolean; text: string; pending: number; needsLogin?: boolean; conflict?: string[]; conflictId?: string; canRecheckDeletions?: boolean; error?: string; localSaveError?: string; drafts?: number; archivedDrafts?: number; pendingCreations?: number; draftConflicts?: EditorDraft[]; ready: boolean }
 let status: SyncStatus = { text: "正在读取本机数据…", pending: 0, ready: false };
 const listeners = new Set<() => void>();
 export const subscribeSync = (listener: () => void) => { listeners.add(listener); return () => { listeners.delete(listener); }; };
@@ -334,9 +334,15 @@ channel?.addEventListener("message", () => {
   void refreshStatus().catch(error => report({ localSaveError: diagnose(error).advice }));
 });
 let cloudReachable: boolean | undefined;
+function canRecheckDeletions(conflict?: Conflict) {
+  // Pending conflicts from older builds predate the explicit removal flag.
+  return !!conflict?.id && !conflict.canMerge &&
+    (conflict.removal ?? conflict.conflicts[0]?.startsWith("云端快照缺少本机已有的"))
+}
 function publishLocalStatus(state: Pick<Saved, "detached" | "conflict">, count: number) {
   updateDraftStatus();
-  report({ ready: true, detached: state.detached, pending: count, conflict: state.conflict?.conflicts, conflictId: state.conflict?.id, text: state.detached ? "本机恢复副本 · 已暂停同步" : state.conflict ? "同步冲突 · 本机修改已保留" : status.draftConflicts?.length ? "编辑冲突 · 两份内容已保留" : status.drafts ? "编辑草稿已保留 · 等待写入本机数据库" : count ? `已保存到本机 · ${count} 条待同步` : !(cloudReachable ?? navigator.onLine) ? "离线 · 数据已保存在本机" : status.error ? "已保存到本机 · 等待连接云端" : "已同步" });
+  report({ ready: true, detached: state.detached, pending: count, conflict: state.conflict?.conflicts, conflictId: state.conflict?.id,
+    canRecheckDeletions: !state.detached && canRecheckDeletions(state.conflict), text: state.detached ? "本机恢复副本 · 已暂停同步" : state.conflict ? "同步冲突 · 本机修改已保留" : status.draftConflicts?.length ? "编辑冲突 · 两份内容已保留" : status.drafts ? "编辑草稿已保留 · 等待写入本机数据库" : count ? `已保存到本机 · ${count} 条待同步` : !(cloudReachable ?? navigator.onLine) ? "离线 · 数据已保存在本机" : status.error ? "已保存到本机 · 等待连接云端" : "已同步" });
 }
 async function refreshStatus(check = false) {
   await locked(async () => {
@@ -720,9 +726,7 @@ let reviewedDeletion: string | undefined
 // Called with the sync lock only. Offline clients may have persisted this
 // conflict before receipts existed. Never wait for HTTP under the data lock.
 async function reconcileDeletions(conflict: Conflict, background: boolean) {
-  const removal = conflict.removal ?? conflict.conflicts[0]?.startsWith("云端快照缺少本机已有的")
-  if (!conflict.id || conflict.canMerge || !removal ||
-      (background && reviewedDeletion === conflict.id)) return
+  if (!canRecheckDeletions(conflict) || (background && reviewedDeletion === conflict.id)) return
   const response = await fetch("/api/sync/deletions", { cache: "no-store", signal: AbortSignal.timeout(12000) })
   if (response.status === 401) { report({ needsLogin: true }); return }
   if (!response.ok) return
@@ -750,14 +754,17 @@ async function reconcileDeletions(conflict: Conflict, background: boolean) {
       replaceSnapshot(sql, result.merged)
       if (unsafe()) return false
       await save({ ...state, bytes: db.export(), base: cloud, revision: log.revision, conflict: undefined }, undefined, copies, !result.pending)
-      if (result.pending) schedule()
-      return true
+      return { pending: result.pending }
     } finally { db.close() }
   })
   if (resolved) {
     report({ needsLogin: false, error: undefined })
     changed()
     window.dispatchEvent(new Event("outliner-sync"))
+    // Queue one ordinary upload behind this sync lock, after the new base,
+    // archived copies and pending additions have committed together. A phone
+    // may suspend background timers as soon as the user switches apps.
+    if (resolved.pending) void synchronize("reconnect")
   }
 }
 
