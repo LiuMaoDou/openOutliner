@@ -21,6 +21,13 @@ export function installDeletionLog(db: SqlDatabase) {
       archive_digest TEXT,
       PRIMARY KEY (object_type, object_id)
     );
+    CREATE TABLE IF NOT EXISTS sync_archive_versions (
+      object_type TEXT NOT NULL,
+      object_id TEXT NOT NULL,
+      digest TEXT NOT NULL CHECK (length(digest) = 64),
+      PRIMARY KEY (object_type, object_id, digest),
+      FOREIGN KEY (object_type, object_id) REFERENCES sync_deletions(object_type, object_id) ON DELETE CASCADE
+    );
     CREATE TRIGGER IF NOT EXISTS invalidate_workspace_deletion AFTER INSERT ON workspaces
     BEGIN DELETE FROM sync_deletions WHERE object_type = 'workspaces' AND object_id = NEW.id; END;
     CREATE TRIGGER IF NOT EXISTS invalidate_node_deletion AFTER INSERT ON nodes

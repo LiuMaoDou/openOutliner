@@ -29,11 +29,11 @@ async function withDatabase<T>(bytes: Uint8Array | undefined, run: (local: Local
   try { return run(local) } finally { local.db.close() }
 }
 
-// A Blob can cross the thread boundary without cloning thousands of rows.
-// Keep the exact request snapshot even if another tab writes during the fetch.
-type Baseline = Snapshot | Blob
-async function unpack(base: Baseline) {
-  return base instanceof Blob ? JSON.parse(await base.text()) as Snapshot : base
+// WebKit can fail reading a large Blob passed worker -> page -> worker.
+// Keep the exact request snapshot as immutable JSON across both hops.
+type Baseline = Snapshot | string
+export function unpackBaseline(base: Baseline): Snapshot {
+  return typeof base === "string" ? JSON.parse(base) : base
 }
 
 // Speculative exports are reusable only after IndexedDB confirms the exact
@@ -133,8 +133,8 @@ async function readActiveStore(name: string, mode: "full" | "image" | "status" =
 // reads IndexedDB under the data lock, including after a request in flight.
 let cleanPair: string | undefined
 
-// Cache one verified correspondence between the serialized Blob and the
-// canonical revision. Hash every incoming Blob, even across identical revisions.
+// Cache one verified correspondence between the serialized baseline and the
+// canonical revision. Hash every incoming string, even across identical revisions.
 // Neither a database nor an unpacked snapshot stays resident for this cache.
 let verifiedBase: { revision: string; digest: string } | undefined
 
@@ -272,8 +272,8 @@ export const databaseTasks = {
       ? { changes: [], data: undefined }
       : await databaseTasks.prepare(state.bytes, state.base)
     cleanPair = changes.length ? undefined : key
-    const base = new Blob([serialized])
-    return { commits, revision: state.revision, restoreKeys: state.restoreKeys, changes, base, data: data ? new Blob([JSON.stringify(data)]) : base }
+    return { commits, revision: state.revision, restoreKeys: state.restoreKeys, changes,
+      base: serialized, data: data ? JSON.stringify(data) : serialized }
   },
   read(bytes: Uint8Array, paths: string[]) {
     return withDatabase(bytes, local => queryPaths(local, paths))
@@ -387,13 +387,13 @@ export const databaseTasks = {
   },
   async decode(envelope: SyncEnvelope, input: Baseline | undefined, revision: string | undefined, uploaded = false) {
     let digest: string | undefined
-    if (!uploaded && input instanceof Blob && input.size <= imageLimit && revision &&
+    if (!uploaded && typeof input === "string" && input.length <= imageLimit && revision &&
         envelope.version === 2 && envelope.baseRevision === revision && envelope.revision === revision &&
         Array.isArray(envelope.changes) && !envelope.changes.length) {
-      digest = await digestBytes(new Uint8Array(await input.arrayBuffer()))
+      digest = await digestSnapshot(input)
       if (verifiedBase?.revision === revision && verifiedBase.digest === digest) return null
     }
-    const base = envelope.version === 2 && input ? await unpack(input) : undefined
+    const base = envelope.version === 2 && input ? unpackBaseline(input) : undefined
     const remote = await decodeEnvelope(envelope, base, revision, digestSnapshot)
     if (digest && revision && remote.data === base) verifiedBase = { revision, digest }
     // An empty response after an upload still needs to be applied. Only
@@ -401,7 +401,7 @@ export const databaseTasks = {
     return !uploaded && base && remote.data === base ? null : remote
   },
   async apply(bytes: Uint8Array | undefined, remote: Snapshot, original: Baseline | undefined, changes: Change[]) {
-    const sent = original && await unpack(original)
+    const sent = original && unpackBaseline(original)
     return withDatabase(bytes, ({ db, sql }) => {
       const current = bytes ? snapshot(sql) : undefined
       let merged = remote

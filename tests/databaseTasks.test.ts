@@ -58,7 +58,7 @@ describe("offline database tasks", () => {
     remote.nodes.find(row => row.id === b.id)!.title = "From cloud"
     const pending = await databaseTasks.write(bytes, "PATCH", `/api/nodes/${a.id}`, { title: "Local" })
     const result = await databaseTasks.apply(pending.bytes, remote, initial.data ?? base, initial.changes)
-    const inFlight = await databaseTasks.apply(pending.bytes, remote, new Blob([JSON.stringify(base)]), [])
+    const inFlight = await databaseTasks.apply(pending.bytes, remote, JSON.stringify(base), [])
     expect(inFlight.pending).toBe(1)
     expect(inFlight.backup).toEqual(result.backup)
     expect(result.pending).toBe(1)
@@ -112,15 +112,18 @@ describe("offline database tasks", () => {
     const revision = await digestSnapshot(canonicalSnapshot(base))
     const delta = { version: 2 as const, changes: [], baseRevision: revision, revision }
     expect(await databaseTasks.decode(delta, structuredClone(base), revision)).toBeNull()
-    const packed = new Blob([JSON.stringify(base)])
+    const packed = JSON.stringify(base)
     expect(await databaseTasks.decode(delta, packed, revision)).toBeNull()
-    const copy = new Blob([packed])
-    const parse = vi.spyOn(copy, "text")
-    expect(await databaseTasks.decode(delta, copy, revision)).toBeNull()
-    expect(parse).not.toHaveBeenCalled()
+    const copy = packed.slice()
+    const parse = vi.spyOn(JSON, "parse")
+    try {
+      const decoded = await databaseTasks.decode(delta, copy, revision)
+      expect(parse).not.toHaveBeenCalledWith(copy)
+      expect(decoded).toBeNull()
+    } finally { parse.mockRestore() }
     const changed = structuredClone(base)
     changed.nodes[0].title = "Edit in another tab"
-    await expect(databaseTasks.decode(delta, new Blob([JSON.stringify(changed)]), revision)).rejects.toThrow("baseline")
+    await expect(databaseTasks.decode(delta, JSON.stringify(changed), revision)).rejects.toThrow("baseline")
     await expect(databaseTasks.decode({ ...delta, baseRevision: "bad" }, copy, revision)).rejects.toThrow("baseline")
     const deletion = { table: "nodes" as const, key: "missing", before: base.nodes[0], after: null }
     await expect(databaseTasks.decode({ ...delta, changes: [deletion] }, copy, revision)).rejects.toThrow("mismatch")

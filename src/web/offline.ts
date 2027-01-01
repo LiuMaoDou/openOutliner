@@ -12,7 +12,7 @@ import { CreationJournal, parseCreationBackup, replayCreation, type CreationInte
 import { dispatch } from "../backend/shared/dispatch.js";
 import { changesBetween, replaceSnapshot, restorationKeys, snapshot, validateTrees, type Change, type Snapshot } from "../backend/shared/sync.js";
 import { DraftJournal, draftPatch, parseDraftBackup, type DraftField, type EditorDraft } from "./editorDrafts";
-import { backupBeforeSync, removedSystemWorkspaceNames, type SnapshotBackup } from "../backend/shared/syncSafety.js"
+import { backupBeforeSync, incomingRemovalConflicts, removedSystemWorkspaceNames, type SnapshotBackup } from "../backend/shared/syncSafety.js"
 
 import { appendCopies, readCopies, readCopy, type ConflictCopy } from "./conflictArchive"
 import { checkReview, resolveFields, type Review, type Side } from "./conflictReview"
@@ -22,7 +22,7 @@ interface Saved { restoreKeys?: string[]; detached?: boolean; bytes: Uint8Array;
 import { applyExactDelta, canonicalSnapshot, type FullEnvelope, type SyncEnvelope } from "../backend/shared/syncProtocol.js";
 import { waitForOutlineIdle } from "./scrollIdle"
 import { runDatabase } from "./databaseClient"
-import { digestSnapshot } from "./databaseTasks"
+import { digestSnapshot, unpackBaseline } from "./databaseTasks"
 export interface SyncStatus { failure?: ReturnType<typeof diagnose>; detached?: boolean; text: string; pending: number; needsLogin?: boolean; conflict?: string[]; conflictId?: string; canRecheckDeletions?: boolean; error?: string; localSaveError?: string; drafts?: number; archivedDrafts?: number; pendingCreations?: number; draftConflicts?: EditorDraft[]; ready: boolean }
 let status: SyncStatus = { text: "正在读取本机数据…", pending: 0, ready: false };
 const listeners = new Set<() => void>();
@@ -338,8 +338,8 @@ channel?.addEventListener("message", () => {
 let cloudReachable: boolean | undefined;
 function canRecheckDeletions(conflict?: Conflict) {
   // Pending conflicts from older builds predate the explicit removal flag.
-  return !!conflict?.id && !conflict.canMerge &&
-    (conflict.removal ?? conflict.conflicts[0]?.startsWith("云端快照缺少本机已有的"))
+  return !!conflict?.id && (conflict.removal ??
+    (!conflict.canMerge && conflict.conflicts[0]?.startsWith("云端快照缺少本机已有的")))
 }
 function publishLocalStatus(state: Pick<Saved, "detached" | "conflict">, count: number) {
   updateDraftStatus();
@@ -622,7 +622,7 @@ export async function synchronize(trigger: "background" | "reconnect" | "immedia
       if (applied) {
         // Diff from what actually reached the server, even when a subsequent
         // offline edit reverted a field all the way to its original value.
-        const base: Snapshot = sent.base instanceof Blob ? JSON.parse(await sent.base.text()) : sent.base
+        const base: Snapshot = unpackBaseline(sent.base)
         if (await digestSnapshot(canonicalSnapshot(base)) !== previous.revision) throw new Error("上传基准校验失败。")
         acknowledged = true
         changes = previous.body.changes
@@ -647,8 +647,19 @@ export async function synchronize(trigger: "background" | "reconnect" | "immedia
       if (await digestSnapshot(canonicalSnapshot(conflict.current)) !== conflict.revision) {
         throw new Error("冲突快照校验失败，本机数据已保留。")
       }
-      await locked(async () => { const state = await read(); if (state) await captureConflict(state, conflict.current, conflict.conflicts, true, undefined, true); });
-      await refreshStatus(); changed(); return;
+      const paused = await locked(async () => {
+        const state = await read()
+        if (!state) return
+        // A 409 can also be caused by a harmless sibling shift above a
+        // purged row. Give it the same receipt check as a download.
+        const removal = incomingRemovalConflicts(state.base, conflict.current).length > 0
+        await captureConflict(state, conflict.current, conflict.conflicts, true, removal, true)
+        return state.conflict
+      })
+      if (paused?.removal) await reconcileDeletions(paused, false)
+      await refreshStatus()
+      changed()
+      return
     }
     if (!response.ok) throw new Error(`云端暂不可用 (${response.status})，修改仍保存在本机。`);
     if (upload && response.headers.get("X-Sync-Batch") !== upload.batchId) throw new Error("缺少上传回执，将自动核对。")
@@ -687,7 +698,7 @@ export async function synchronize(trigger: "background" | "reconnect" | "immedia
       if (result.conflicts) {
         if (!state) throw new Error(result.conflicts.join(" "));
         if (changes.length && original) {
-          state.base = original instanceof Blob ? JSON.parse(await original.text()) : original
+          state.base = unpackBaseline(original)
           state.revision = await digestSnapshot(canonicalSnapshot(state.base))
         }
         await captureConflict(state, remote.data, result.conflicts, !result.removal, result.removal, true)
@@ -826,15 +837,17 @@ async function captureConflict(state: Saved, current: Snapshot, conflicts: strin
   } finally { db.close() }
 }
 
-let reviewedDeletion: string | undefined
+let reviewedDeletion: { id: string; retryAt: number } | undefined
 
 // Called with the sync lock only. Offline clients may have persisted this
 // conflict before receipts existed. Never wait for HTTP under the data lock.
 async function reconcileDeletions(conflict: Conflict, background: boolean) {
-  if (!canRecheckDeletions(conflict) || (background && reviewedDeletion === conflict.id)) return
+  if (!canRecheckDeletions(conflict)) return
+  // A receipt can arrive later without changing the cloud content revision.
+  if (background && reviewedDeletion && reviewedDeletion.id === conflict.id && Date.now() < reviewedDeletion.retryAt) return
   const response = await fetch("/api/sync/deletions", { cache: "no-store", signal: AbortSignal.timeout(12000) })
   if (response.status === 401) { report({ needsLogin: true }); return }
-  if (!response.ok) return
+  if (!response.ok) throw new Error("暂时无法读取云端删除记录，双方版本已保留。")
   const log: DeletionLog = await response.json()
   if (!Array.isArray(log.removals) || !log.revision) return
   const sameRevision = await digestSnapshot(canonicalSnapshot(conflict.current)) === log.revision
@@ -849,7 +862,10 @@ async function reconcileDeletions(conflict: Conflict, background: boolean) {
     try {
       const archive = exportNativeArchive(sql)
       const result = await verifiedMerge(state.base, archive.local, cloud, log, digestSnapshot)
-      if (!result) { reviewedDeletion = conflict.id; return false }
+      if (!result || (conflict.canMerge && !result.verified.length)) {
+        reviewedDeletion = { id: conflict.id!, retryAt: Date.now() + 60000 }
+        return false
+      }
       const original = await readCopy(await store(), { id: conflict.id!, side: "local" })
       const remote = await readCopy(await store(), { id: conflict.id!, side: "cloud" })
       const copies: ConflictCopy[] = []

@@ -1,5 +1,5 @@
 import { changesBetween, equal, mergeChanges, rowKey, tables, validateTrees, type Change, type Row, type Snapshot, type Table } from "../backend/shared/sync.js"
-import { removedSystemWorkspaceNames } from "../backend/shared/syncSafety.js"
+import { archivedContent, removedSystemWorkspaceNames } from "../backend/shared/syncSafety.js"
 import type { Review } from "./conflictReview"
 
 type ObjectTable = "workspaces" | "nodes"
@@ -11,16 +11,13 @@ type Receipt = {
   source: "server" | "sync" | "archive"
   device_id: string
   archive_digest?: string
+  archive_versions?: string[]
 }
 export type DeletionLog = { revision: string; removals: Receipt[] }
 const key = (table: Table, id: Row["id"]) => JSON.stringify([table, id])
 const index = (rows: Row[]) => new Map(rows.map(row => [row.id, row]))
 
-// A historical backup proves the archived content, not who deleted it.
-// Reordering siblings can alter position and updated_at without editing it.
-export function archivedContent(row: Row) {
-  return JSON.stringify(Object.keys(row).sort().filter(k => k !== "position" && k !== "updated_at").map(k => [k, row[k]]))
-}
+export { archivedContent }
 
 // Older builds timestamped an unchanged workspace and root on blur.
 function sameContent(before: Row, after: Row) {
@@ -97,7 +94,11 @@ export async function verifiedMerge(base: Snapshot, local: Snapshot, cloud: Snap
         shiftedRemovals.add(row.id)
       }
       if (item.source === "archive") {
-        if (!item.archive_digest || await digest(archivedContent(row)) !== item.archive_digest) return
+        // An older replica may predate a title change or a trip through
+        // the recycle bin. Only trust versions observed in server backups.
+        const hash = await digest(archivedContent(row))
+        if (!item.archive_digest || (hash !== item.archive_digest &&
+            !(Array.isArray(item.archive_versions) && item.archive_versions.includes(hash)))) return
       } else if (item.source !== "server" && item.source !== "sync") return
       if (table === "nodes") removedNodes.add(row.id)
       verified.push(item)

@@ -46,3 +46,9 @@ export function backupBeforeSync(backups: SnapshotBackup[], current: Snapshot, d
     return true;
   });
 }
+
+// A historical backup proves the archived content, not who deleted it.
+// Reordering siblings can alter position and updated_at without editing it.
+export function archivedContent(row: Row) {
+  return JSON.stringify(Object.keys(row).sort().filter(k => k !== "position" && k !== "updated_at").map(k => [k, row[k]]))
+}

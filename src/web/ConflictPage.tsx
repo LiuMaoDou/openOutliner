@@ -4,7 +4,7 @@ import { changesBetween, type Row, type Snapshot } from "../backend/shared/sync.
 import { deletionPlan, recoveryItems, type RecoveryItem } from "./deletionReview"
 import { reviewFields, textFields, type Review, type Side } from "./conflictReview"
 import { archivedEditorDrafts, conflictRecords, downloadConflictCopy, downloadRecovery, getSyncStatus,
-  resolveConflict, resolveEditorDraft, restoreConflictItems, subscribeSync } from "./offline"
+  resolveConflict, resolveEditorDraft, restoreConflictItems, subscribeSync, synchronize } from "./offline"
 import "./conflicts.css"
 
 type Records = Awaited<ReturnType<typeof conflictRecords>>
@@ -209,7 +209,18 @@ export function ConflictPage() {
       <header>
         <h1>冲突记录</h1>
         <div className="conflictActions">
-          <button disabled={busy} onClick={() => { setError(""); setRefresh(refresh + 1) }} aria-label="刷新冲突记录"><RefreshCw size={15} /></button>
+          <button disabled={busy} onClick={() => act(async () => {
+            if (status.canRecheckDeletions) {
+              await synchronize("reconnect")
+              const latest = getSyncStatus()
+              if (latest.needsLogin) setError("请先登录，再核对云端删除记录。")
+              else if (latest.error) setError(latest.error)
+              else if (latest.conflict) setMessage("尚未能安全合并，请核对缺失项和本机修改。双方版本均已保留。")
+            }
+            setRefresh(value => value + 1)
+          })} aria-label="刷新冲突记录" title={status.canRecheckDeletions ? "重新核对云端删除记录并同步" : "刷新冲突记录"}>
+            <RefreshCw size={15} />
+          </button>
           <button disabled={busy} onClick={() => act(downloadRecovery)}><Download size={15} />下载完整备份</button>
         </div>
       </header>

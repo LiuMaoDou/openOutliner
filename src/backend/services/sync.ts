@@ -66,7 +66,18 @@ export class SyncService {
     this.db.exec("SAVEPOINT deletion_log")
     try {
       const revision = this.pull().revision
-      const removals = this.db.prepare("SELECT * FROM sync_deletions").all()
+      const versions = this.db.prepare("SELECT * FROM sync_archive_versions ORDER BY digest").all()
+      const archived = new Map<string, string[]>()
+      for (const row of versions) {
+        const key = JSON.stringify([row.object_type, row.object_id])
+        const hashes = archived.get(key) ?? []
+        hashes.push(String(row.digest))
+        archived.set(key, hashes)
+      }
+      const removals = this.db.prepare("SELECT * FROM sync_deletions").all().map(row => {
+        const hashes = archived.get(JSON.stringify([row.object_type, row.object_id]))
+        return row.source === "archive" && hashes ? { ...row, archive_versions: hashes } : row
+      })
       this.db.exec("RELEASE deletion_log")
       return { revision, removals }
     } catch (error) {

@@ -123,6 +123,133 @@ def check(browser, base, case):
         expect(row(page, node).locator('textarea.nodeTitle')).to_have_value(expected)
 
 
+def purge(base, item):
+    for path in ['/api/nodes/' + item['id'], '/api/recycle-bin']:
+        with urllib.request.urlopen(urllib.request.Request(base + path, method='DELETE')) as response:
+            assert response.status == 200
+
+
+def late_receipts(browser, base, mode):
+    """A lagging client must recheck receipts even when the cloud revision is unchanged."""
+    assert base.startswith("http://127.0.0.1:")
+    ws = request(base, '/api/workspaces', {'name': 'Long offline ' + mode})
+    anchor = request(base, '/api/nodes', {'parentId': ws['rootNodeId'], 'title': 'Anchor'})
+    removed = request(base, '/api/nodes', {'parentId': ws['rootNodeId'], 'title': 'Stale'})
+    with browser.new_context(service_workers='block') as context:
+        page = context.new_page()
+        page.set_default_timeout(12000)
+        page.goto(base)
+        switch(page, ws, anchor)
+        initial = sync(page)
+        assert initial['revision'] == request(base, '/api/sync')['revision']
+        if mode == 'shift':
+            page.route('**/api/sync**', lambda route: route.abort())
+            target = row(page, anchor)
+            target.locator('.nodeTitlePreview').click()
+            target.locator('textarea.nodeTitle').evaluate('el=>el.setSelectionRange(el.value.length,el.value.length)')
+            page.keyboard.press('Enter')
+            current = page.locator('.nodeRow:not([data-node-id^="temp-"]):has(textarea.nodeTitle:focus)')
+            expect(current).not_to_have_attribute('data-node-id', anchor['id'])
+            item_id = current.get_attribute('data-node-id')
+            current.locator('textarea.nodeTitle').fill('New sibling')
+            current.locator('textarea.nodeTitle').blur()
+            sync(page)
+            purge(base, removed)
+            page.unroute('**/api/sync**')
+            responses = []
+            page.on('response', lambda r: responses.append(r.status) if '/api/sync?' in r.url else None)
+            sync(page)
+            state = sync(page)
+            assert 409 in responses and not state.get('conflict'), responses
+            cloud = request(base, '/api/sync')
+            assert [n['title'] for n in cloud['data']['nodes'] if n['id'] == item_id] == ['New sibling']
+            assert not any(n['id'] == removed['id'] for n in cloud['data']['nodes'])
+        else:
+            purge(base, removed)
+            log = request(base, '/api/sync/deletions')
+            partial = {**log, 'removals': [r for r in log['removals'] if r['object_id'] != removed['id']]}
+            page.route('**/api/sync/deletions', lambda route: route.fulfill(json=partial))
+            state = sync(page)
+            assert state.get('conflict') and state['revision'] == initial['revision']
+            page.get_by_role('button', name='冲突记录', exact=True).click()
+            page.get_by_text('已暂停同步', exact=True).wait_for()
+            page.unroute('**/api/sync/deletions')
+            if mode == 'manual':
+                page.get_by_role('button', name='刷新冲突记录').click()
+            else:
+                page.evaluate("""() => {
+                    const now = Date.now()
+                    Date.now = () => now + 62000
+                    window.dispatchEvent(new Event('focus'))
+                }""")
+            page.get_by_text('没有待处理的冲突', exact=True).wait_for()
+            page.get_by_role('button', name='历史记录 · 1').click()
+            expect(page.get_by_role('button', name='下载本机版本')).to_be_visible()
+            expect(page.get_by_role('button', name='下载云端版本')).to_be_visible()
+            cloud = request(base, '/api/sync')
+            assert cloud['revision'] == log['revision']
+        page.reload()
+        page.locator('#sidebar-system-workspaces').wait_for(state='attached')
+        final = sync(page)
+        assert not final.get('conflict') and final['revision'] == cloud['revision']
+
+
+def interrupted_commit(browser, base, fault):
+    """No network write without the durable journal, no acknowledgement on a partial local commit."""
+    assert base.startswith("http://127.0.0.1:")
+    workspace = request(base, '/api/workspaces', {'name': 'Storage ' + fault})
+    node = request(base, '/api/nodes', {'parentId': workspace['rootNodeId'], 'title': 'Original'})
+    with browser.new_context(service_workers="block") as context:
+        page = context.new_page()
+        page.set_default_timeout(10000)
+        page.goto(base)
+        switch(page, workspace, node)
+        before = sync(page)
+        uploads = []
+        page.on('request', lambda req: uploads.append(req.url) if req.method == 'POST' and '/api/sync?' in req.url else None)
+        page.evaluate("""fault => {
+            const store = IDBObjectStore.prototype
+            const method = fault === 'before' ? 'put' : 'delete'
+            const original = store[method]
+            window.faults = 0
+            store[method] = function(...args) {
+                if (args[method === 'put' ? 1 : 0] === 'sync-pending-v1') {
+                    window.faults++
+                    throw new DOMException('Injected quota error', 'QuotaExceededError')
+                }
+                return original.apply(this, args)
+            }
+            window.restoreWrites = () => { store[method] = original }
+        }""", fault)
+        edit(page, node, 'Durable')
+        state = sync(page)
+        assert page.evaluate('window.faults') > 0
+        assert state['revision'] == before['revision']
+        assert len(uploads) == (0 if fault == 'before' else 1)
+        assert request(base, '/api/nodes/' + node['id'])['title'] == ('Original' if fault == 'before' else 'Durable')
+        if fault != 'before':
+            def bad_receipt(route):
+                if fault == 'auth':
+                    route.fulfill(status=401)
+                else:
+                    receipt = route.fetch().json()
+                    route.fulfill(json={**receipt, 'hash': '0' * 64})
+            page.route('**/api/sync/batches/**', bad_receipt)
+            page.evaluate('window.restoreWrites()')
+            edit(page, node, 'Latest')
+            assert sync(page)['revision'] == before['revision']
+            assert request(base, '/api/nodes/' + node['id'])['title'] == 'Durable'
+        page.close()
+        page = context.new_page()
+        page.goto(base)
+        switch(page, workspace, node)
+        final = sync(page)
+        expected = 'Durable' if fault == 'before' else 'Latest'
+        expect(row(page, node).locator('textarea.nodeTitle')).to_have_value(expected)
+        assert request(base, '/api/nodes/' + node['id'])['title'] == expected
+        assert final['revision'] == request(base, '/api/sync')['revision'] and not final.get('conflict')
+
+
 def run():
     with tempfile.TemporaryDirectory() as directory, socket.socket() as probe:
         probe.bind(('127.0.0.1', 0))
@@ -140,6 +267,17 @@ def run():
                         for case in ('retry', 'A', 'C', 'cancel', 'purge', 'conflict'):
                             check(browser, base, case)
                             print('PASS', engine.name, case, flush=True)
+                        if engine == playwright.chromium:
+                            # Exceed WebKit's small-Blob path before exercising the worker round trip.
+                            ws = request(base, '/api/workspaces', {'name': 'Large snapshot'})
+                            request(base, '/api/nodes', {'parentId': ws['rootNodeId'], 'title': 'Large',
+                                                        'body': '大纲 🌏 ' * 18000})
+                        for case in ('manual', 'retry-timer', 'shift'):
+                            late_receipts(browser, base, case)
+                            print('PASS', engine.name, 'late receipts', case, flush=True)
+                        for fault in ('before', 'auth', 'bad-hash'):
+                            interrupted_commit(browser, base, fault)
+                            print('PASS', engine.name, 'interrupted commit', fault, flush=True)
         finally:
             server.terminate()
             server.wait(timeout=5)

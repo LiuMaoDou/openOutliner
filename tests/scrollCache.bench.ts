@@ -28,9 +28,9 @@ async function sample(id: string) {
     workspaces: [{ id }], workspace_folders: [], tags: [], node_tags: [], field_definitions: [], field_values: []
   }
   const revision = await digestSnapshot(canonicalSnapshot(data))
-  const packed = new Blob([JSON.stringify(data)])
+  const packed = JSON.stringify(data)
   const delta = { version: 2 as const, changes: [], revision, baseRevision: revision }
-  return () => databaseTasks.decode(delta, new Blob([packed]), revision)
+  return () => databaseTasks.decode(delta, packed, revision)
 }
 
 const left = await sample("left")
